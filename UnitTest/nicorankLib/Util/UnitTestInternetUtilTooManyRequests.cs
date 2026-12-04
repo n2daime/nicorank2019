@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
@@ -119,16 +120,21 @@ namespace UnitTest.nicorankLib.Util
                 out Func<int> connectionCount);
             try
             {
+                var stopwatch = Stopwatch.StartNew();
                 bool ok = InternetUtil.TxtDownLoad(
                     $"http://127.0.0.1:{port}/search",
                     out string text,
                     out TxtDownloadStatus status,
                     maxAttempts: 2);
+                stopwatch.Stop();
 
                 Assert.IsTrue(ok);
                 Assert.AreEqual("ok", text);
                 Assert.AreEqual(TxtDownloadStatus.Success, status);
                 Assert.AreEqual(2, connectionCount());
+                // HTTP-dateがパースできていれば約1秒で再試行する。パース失敗で指数バックオフ
+                // （初回5秒）に落ちた場合は4秒を超えるため、HTTP-date分岐が動いたことを判別できる。
+                Assert.IsTrue(stopwatch.Elapsed < TimeSpan.FromSeconds(4), $"HTTP-dateのRetry-Afterが使われず指数バックオフに落ちた可能性: {stopwatch.Elapsed}");
             }
             finally
             {
