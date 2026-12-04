@@ -192,7 +192,7 @@
 - **入力のみ差し替え・差分以降はSP流用**: `TagRankAnalyze : InputBase` がライブ検索でID列を生成し、`SnapShotSabunReader`・`LastRankCsvReader`（任意）・`FavoriteTagReader`・`RankingAnalyze` パイプライン・7種出力はSP流用とする。新規 `ModeFactoryTagRank : ModeFactoryWeekly` は `CreateAnalyzer` / `CreateHistory(null)` / `CreateOutputJson_rankDB` のみoverrideする（SPの継承構成に倣う）
 - **タグ式は空白AND・`|`OR・語尾`*`部分一致（#55で変更）**: `&` はタグの文字として扱う。`*`は語尾のみ`tags`部分一致・それ以外の位置は`tagsExact`。`TagConditionParser` が `equal`/`and`/`or` の jsonFilter に変換する（string経路。Issue #19 の拡張口を使用）。変更理由と制限は「タグ条件式の空白AND化（Issue #55）」を参照
 - **数値・日付・種別は `filters[]` の実証済み記法**: jsonFilterの `range`（from/to必須可否が未検証）を避け、`filters[カウンタ][gte]`・`filters[startTime][gte/lt]`・`filters[contentType][0]` を使う。日付フィルタOFF時は中立期間（2000-01-01〜2100-01-01）で検索する。`q` は空・`targets` は不使用
-- **5万件の自主規制は件数取得で判定**: `_limit=0` で `totalCount` を取得し、超過時は集計せず通知する（スナップショット取得側の5万で期間短縮する方式ではなく中断方式）。ページングは100件×4並列でIDを重複除去・ID順にする
+- **5万件の自主規制は件数取得で判定**: `_limit=0` で `totalCount` を取得し、超過時は集計せず通知する（スナップショット取得側の5万で期間短縮する方式ではなく中断方式）。ページングは100件×直列でIDを重複除去・ID順にする（Issue #57。公式ガイドの同時リクエスト制限に従う）
 - **TAGRANK節は節単位切替**: `Config.UseTagRank`（`IsTagRank && TAGRANK節あり`）で分岐し、節がなければ週間設定にフォールバックする。項目単位の補完はしない。OFFSET系は共通のためTAGRANK節に含めない
 - **基準なし時は SnapShotSabunReader を使わない**: 差分なし専用の `TagRankTotalReader : BasicOptionBase`（AnalyzeDBのみ→`Total` 取得→`MovieInfoReader` 補完→全件 `Count=Total`。差分ループを持たない）を新設し、`ModeFactoryTagRank` でBase有無で分岐する（なし時は `BaseDay = TargetDay`）。`MovieInfoReader` には `AnalyzeTime`（＝`TargetDay`）を渡す（SPの `BaseTime` 渡しとは意図的に異なる。新規取得のため再取得寄りでよい）。SP共用クラスにTagRank専用分岐を入れない。空DBダミー案は不採用（`BaseTime` の置き方で古動画の误删・タグ範囲肥大が起き、分岐明示より見通しが悪いため）
 - **v2最新値モードはReader分離・Input共有参照（Issue #35）**: `TagRankAnalyze.LiveCounters`（ID→4数値。従来は捨てていた `DefaultFields` のカウンタを保持）にし、新規 `TagRankLiveTotalReader`（基準なし）・`TagRankLiveSabunReader`（基準あり。Target=ライブ・Base=基準日DB）が参照する。なぜInput参照か: `RankingAnalyze` はInput→Optionの順に実行されるためOption実行時点では取得結果が確定しており、工場作成時点の未取得を共有参照で橋渡しできる。Input内完結案は入力と集計値の二役で肥大化するため不採用。純粋処理 `ApplyLiveTotals` は `TagRankLiveTotalReader` のstaticに置き両Readerで共用・単体テストで直接検証する（MovieInfoはネットワークのためReader成功系の結合テストは行わない前例を踏襲）。`TagSearchQuery.UseLiveCounter`（既定false）を唯一の切替とし、`SetInputFile` の引数は変えない（既存テスト・SP経路への影響を避けるため）。ポイント係数の見直しはコードと切り離し `TAGRANK` 節の運用調整に委ねる（累積値は桁が大きくSP同値のままでは順位の意味が変わるため）
@@ -277,6 +277,28 @@
 - **version日時パースは `DateParseHandling.None`**: `JObject.Parse` 既定ではISO日時が `Date` トークンに化けて `+09:00` が落ちる（実装中に単体テスト8件失敗で発覚）。`JsonTextReader` で None を指定し文字列のまま `DateTimeOffset.TryParse` に回す。詳細は `pitfalls` 項目22
 - **Winコンソールモードは対象外**: Linux CLIのみにリトライを実装し、Windows引数あり起動は従来通り。揃える場合は別タスクとする
 - **待機の数え方は経過時間ベース**: 初回＋12回再チェックで約60分。精度不要のため超過分の延びは許容する。`RetryInterval`/`Timeout` は定数化し変更時はIssue見直しと判断するためテストで縛る
+
+---
+
+## Snapshot API v2の同時リクエスト制限（429）対応（Issue #57）
+
+### Context
+
+- 2026/12/03 の公式仕様変更で、Snapshot API v2 は同一IPアドレスからの同時リクエスト数を制限し、超過時は HTTP 429（`meta.errorCode=TOO_MANY_REQUESTS`）を返すようになった。ガイドは「リクエストは並列にせず、前の応答を受け取ってから次を送る」と明記している。
+- 現状は `SnapShotAnalyze` と `TagRankAnalyze` が100件ページングを4並列で取得しており、新仕様に違反する。429は `InternetUtil` の汎用リトライに吸収され、`SnapShotAnalyze` のページ取得は `while(true)` で無限に再試行し、失敗しても成功扱いのままDBが完成し得た。
+- ページ取得の境界に `offset <= offset_end` の重複があり、各ページを約2回取得していた。リクエスト数が約1.7〜2倍になり、429を悪化させていた。
+- 運用はNASで月1＋週1の全期間取得。直列化で取得時間は増えるが、ユーザー許容は最悪24時間以内。
+
+### Decisions
+
+- **並列をやめて直列ループにする**: 公式ガイドの「並列にせず」に従う。`Parallel.ForEach` / `TaskOffset` / `lock` を削除し、offset昇順の単純ループにする。プロセス内の `SemaphoreSlim` は入れない。根本原因はNASとPCなど別プロセス・別マシン間の同時実行であり、プロセス内排他では解決しないため。再発防止はコメントとナレッジで行う。
+- **重複ページ取得は直列化と同時に解消する**: `TaskOffset` を廃止し、`for (offset = 0; offset < totalCount; offset += 100)` にすることで、境界の二重取得と `offset == totalCount` の空ページ取得がなくなる。直列化による速度低下を、リクエスト数半減で一部相殺する狙いもある。
+- **429はHTTP層と本文層の2層で拾う**: HTTP 429は `InternetUtil` の `ProtocolError` で検知し、`TxtDownloadStatus.TooManyRequests` を返す。HTTP 200 + `meta.status=429` はJSONをパースする呼び出し側で検知する。ニコ動APIは503で「HTTP例外」と「HTTP 200＋本文status」の両方の形があるため（pitfalls #28）、429も同様に両方を見る。`SnapShotJson.MetaJson` に `errorCode` / `errorMessage` を追加する。リトライ判定は `meta.status` 非200で行い、`errorCode` はログ・429注記の特定用である（errorCode単独では判定しない）。
+- **429の待機は Retry-After 優先・5秒起点の指数バックオフ・上限60秒**: `Retry-After` は秒数とHTTP-dateの両方を受け付け、60秒でキャップする。HTTP層も本文層も `InternetUtil.GetTooManyRequestsDelay` の同じ値を使い、方針の乖離を防ぐ。429のHTTP試行は5回で打ち切り、永続429で取得全体を長時間止めない。
+- **リトライの掛け算をやめる**: 通信エラーは `InternetUtil` が最大20回再試行済みのため、呼び出し側では重ねない。呼び出し側は本文 `meta.status` 非200（429/503等）だけを3回程度の有界リトライにする。`SnapShotAnalyze` の `while(true)` を廃止し、ページ最終失敗は `AnalyzeRank` から `false` を返して `SnapController` が中断する。CLIは終了コード2になり、無言のデータ欠落を防ぐ。
+- **部分DBは残す**: 次回実行時に `InitilizeDB` が同日DBを削除して作り直すため、中断時の物理削除は不要。失敗時に「DBは不完全（要再実行）」とログに明記し、成功と誤認させないことを優先する。
+- **進捗をページ単位で出す**: 直列化で長時間化するため、100ページごとに `StatusLog` へ進捗を出す。1回の取得は5万件（500ページ）上限なので、5000ページでは一度も出力されない。期間ごとの1行だけでは停止して見えるため。
+- **タグ検索の件数二重取得は今回のスコープ外**: `CheckTagCountAsync` と `AnalyzeRank` がそれぞれ件数を取得する既存の重複は残す。429対策の主眼は並列解消とリトライ上限であり、件数受け渡しは別の最適化として切り分ける。
 
 ---
 

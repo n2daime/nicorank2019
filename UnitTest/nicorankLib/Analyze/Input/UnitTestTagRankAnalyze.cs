@@ -2,6 +2,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using nicorankLib.Analyze.Input;
 using nicorankLib.Analyze.model;
 using nicorankLib.SnapShot;
+using nicorankLib.Util;
 using System;
 using System.Collections.Generic;
 using System.Text.RegularExpressions;
@@ -15,27 +16,50 @@ namespace UnitTest.nicorankLib.Analyze.Input
         {
             public string CountJson;
             public readonly Dictionary<long, string> Pages = new Dictionary<long, string>();
+            /// <summary>件数取得の応答を429にする残り回数。本文429の再試行を検証する。</summary>
+            public int CountTooManyRequestsCount;
+            public readonly List<long> RequestedOffsets = new List<long>();
+            public readonly List<TimeSpan> RetryDelays = new List<TimeSpan>();
+
+            private const string TooManyRequestsJson =
+                "{\"meta\":{\"status\":429,\"totalCount\":0,\"errorCode\":\"TOO_MANY_REQUESTS\",\"errorMessage\":\"too many concurrent requests. please retry later\"},\"data\":[]}";
 
             public StubTagRankAnalyze(TagSearchQuery query)
                 : base(new DateTime(2024, 1, 1), query)
             {
             }
 
-            protected override bool DownloadText(string url, out string text)
+            protected override bool DownloadText(string url, out string text, out TxtDownloadStatus status)
             {
                 if (url.Contains("_limit=0"))
                 {
+                    if (CountTooManyRequestsCount > 0)
+                    {
+                        CountTooManyRequestsCount--;
+                        text = TooManyRequestsJson;
+                        status = TxtDownloadStatus.Success;
+                        return true;
+                    }
                     text = CountJson;
+                    status = CountJson != null ? TxtDownloadStatus.Success : TxtDownloadStatus.Failed;
                     return CountJson != null;
                 }
                 var match = Regex.Match(url, "_offset=(\\d+)");
                 long offset = match.Success ? long.Parse(match.Groups[1].Value) : 0;
+                RequestedOffsets.Add(offset);
                 if (Pages.TryGetValue(offset, out text))
                 {
+                    status = TxtDownloadStatus.Success;
                     return true;
                 }
                 text = null;
+                status = TxtDownloadStatus.Failed;
                 return false;
+            }
+
+            protected override void SleepBeforeRetry(TimeSpan delay)
+            {
+                RetryDelays.Add(delay);
             }
         }
 
@@ -85,6 +109,55 @@ namespace UnitTest.nicorankLib.Analyze.Input
             Assert.AreEqual("sm1", list[0].ID);
             Assert.AreEqual("sm2", list[1].ID);
             Assert.AreEqual("sm3", list[2].ID);
+        }
+
+        [TestMethod]
+        public void AnalyzeRank_RequestsPagesInOffsetOrder()
+        {
+            var analyzer = new StubTagRankAnalyze(Query("A")) { CountJson = CountJson(250) };
+            analyzer.Pages[0] = PageJson(250, "sm1");
+            analyzer.Pages[100] = PageJson(250, "sm2");
+            analyzer.Pages[200] = PageJson(250, "sm3");
+
+            bool ok = analyzer.AnalyzeRank(out _);
+
+            Assert.IsTrue(ok);
+            // 直列化により offset 昇順で1回ずつ取得されること（Issue #57）
+            CollectionAssert.AreEqual(new long[] { 0, 100, 200 }, analyzer.RequestedOffsets);
+        }
+
+        [TestMethod]
+        public void GetTotalCount_MetaTooManyRequests_RetriesAndSucceeds()
+        {
+            var analyzer = new StubTagRankAnalyze(Query("A"))
+            {
+                CountJson = CountJson(10),
+                CountTooManyRequestsCount = 1
+            };
+
+            bool ok = analyzer.GetTotalCount(out long total);
+
+            Assert.IsTrue(ok);
+            Assert.AreEqual(10, total);
+            Assert.AreEqual(1, analyzer.RetryDelays.Count);
+            Assert.IsTrue(analyzer.RetryDelays[0] > TimeSpan.Zero);
+        }
+
+        [TestMethod]
+        public void GetTotalCount_MetaTooManyRequestsPersistent_ReturnsFalse()
+        {
+            var analyzer = new StubTagRankAnalyze(Query("A"))
+            {
+                CountJson = CountJson(10),
+                CountTooManyRequestsCount = 10
+            };
+
+            bool ok = analyzer.GetTotalCount(out long total);
+
+            Assert.IsFalse(ok);
+            Assert.AreEqual(0, total);
+            // 3回試行して2回待機する（無限ループしない）
+            Assert.AreEqual(2, analyzer.RetryDelays.Count);
         }
 
         [TestMethod]
