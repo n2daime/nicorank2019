@@ -935,5 +935,52 @@
 - **残課題／注意**:
   - キー付きURLのキー失効時ステータスは未実測（30分以上有効なことは確認）。403/429/5xxで通常CDNへフォールバックする実装で緩和
   - 範囲外ユーザーのアイコンは `.irv` / 直接DL のどちらでも取得しない。`result(UTF8).csv` の全件アイコン欄との不整合に注意
-  - 未追跡の `nicorank2019.zip` 等は既存物で触れていない。develop への push は未実施
+  - 未追跡だったリリース用 zip は今回の成果物として新規作成し、GitHub Release に添付した（旧ファイルは上書き）。develop への push はリリース手順で実施済み
+
+---
+
+## 2026-11-14 リリース v20261114_nicorank
+
+- **タグ**: `v20261114_nicorank`（main HEAD `f135018` を指す。`git rev-parse "v20261114_nicorank^{commit}"` で確認）
+- **GitHub Release**: https://github.com/n2daime/nicorank2019/releases/tag/v20261114_nicorank
+- **含まれる変更**: #56（EDサムネイル・ユーザーアイコンの直接ダウンロード）
+- **成果物**:
+  - `nicorank2019.zip`（16,083,050 bytes / sha256 `DB1FC63A2E7041184D724302869C068064D89D9603C6884D4436A43B6DDA0D3C`）
+  - `nicorank_SnapShot.zip`（16,426,330 bytes / sha256 `7F8A0778F540DD99783BCFB10A52D4E4BEFD0DC53953B3294131EE8CEA6E95F2`。今回の変更なしだが配布物統一のため同梱）
+  - `nicorank_oldlog.zip`（6,043,541 bytes / sha256 `A1523E1939CA654985A131684DE2BE4A835B8CCABB50AA3E2F2D77D5244C8A27`。同上）
+- **版数**: `nicorank2019.exe` = 2026.11.14.0（`version.json` の `2026.11.14` と一致）
+- **検証**:
+  - `dotnet test UnitTest/UnitTest.csproj` 445件 PASS（EXIT 0）
+  - `dotnet build nicorank2019.sln -c Release` 成功（EXIT 0）
+  - `bin/Release/lib` に4 DLL + `lib/runtimes/win-{x64,x86,arm}/native/e_sqlite3.dll` の3件、`nicorank2019.exe.config` / `nicorank_SnapShot.exe.config` / `nicorankUpdater.exe.config` に `loadFromRemoteSources`、`bin/Release/nicorank.xml` と `依存ファイル/nicorank.xml` の SHA256 一致（`14A5D06F95706BCEDEF4CA6E50E9E3FB5EE65C20BF39BC1B92192BCBA57F3E95`）
+  - zip はホワイトリスト方式で作成し、DB・設定本体・pdb・Output等が含まれないことをエントリ一覧で確認
+  - ユーザー実機確認OK（#56 の予定件数・動的変更・中断・保存先・失敗レポート・キー付きURL・UserInfo範囲）
+- **version.json**: `tools/make-version.ps1` で生成（sha256 `db1fc63a2e7041184d724302869c068064d89d9603c6884d4436a43b6dda0d3c`、size 16,083,050、url は添付asset）。生成物は `%TEMP%\nicorank_version_v20261114\version.json`。NAS の `https://2daime.myds.me/nicorank/update/version.json` への配置は人間が行う（release.md の運用）。配置後に自動更新の通知が有効になる
+- **同期**: `main` → `develop` を `--no-ff` でバックマージして push 済み。バックマージ直後は `git diff main develop --stat` が空。本エントリ追記により develop が1件先行（前回リリースと同様）
+- **注意**: `queue_UserIcon.irv` が `UserInfo.Num` 範囲に変更された。`result(UTF8).csv` の範囲外ユーザーアイコンはローカルに存在しない。`UserNum=0` は全件取得になり大量リクエストになる
+- **残課題**: キー付きURLのキー失効時ステータスは未実測（403/429/5xxのCDNフォールバックで緩和）
+
+---
+
+## 2026-12-04 Snapshot API v2の429対応と直列化 (#57)
+
+- **Issue**: https://github.com/n2daime/nicorank2019/issues/57
+- **ブランチ**: `feature/t057-snapshot-api-429` → `develop` に `--no-ff` でマージ（`85a46a7`）。featureブランチ削除。プッシュはユーザー指示待ち
+- **背景**: 2026/12/03の公式仕様変更で、Snapshot API v2は同一IPアドレスからの同時リクエスト数を制限し、超過時はHTTP 429（`meta.errorCode=TOO_MANY_REQUESTS`）を返すようになった。公式ガイドは「リクエストは並列にせず、前のリクエストのレスポンスを受け取ってから次のリクエストを送る」と明記している。旧実装は100件ページングを4並列で取得しており、429の原因になっていた。さらにページ取得の失敗が成功扱いのままDBが完成し得たこと、境界ページを約2回取得していたこと、429が汎用の通信失敗として無限リトライされ得たことが問題だった。取得時間は最悪24時間以内を許容する方針とした
+- **実装内容**:
+  - `SnapShotAnalyze` / `TagRankAnalyze` のページ取得を4並列からoffset昇順の直列ループへ変更。`Parallel.ForEach` / `TaskOffset` / `lock` を削除した
+  - ページ取得の境界重複（`offset_end = offset + 100` を `offset <= offset_end` で回す）を解消。`total=250` で100と200を二重取得し、`total=1000` で全ページ二重＋offset=1000の空ページを取得していた。直列化と同時にリクエスト数を約半分にした
+  - `InternetUtil` に `TxtDownloadStatus.TooManyRequests` を追加。HTTP 429は `Retry-After`（秒数・HTTP-date）を優先し、無ければ5秒起点の指数バックオフ（上限60秒）で最大5回試行する。`HttpWebResponse` を確実にDisposeする
+  - HTTP 200 + `meta.status=429` は本文層で検知し、同じポリシーで3回の有界リトライを行う。`SnapShotJson.MetaJson` に `errorCode` / `errorMessage` を追加した。`errorCode` はログ・429注記の特定用で、リトライ判定は `meta.status` 非200で行う
+  - `SnapShotAnalyze` の `while(true)` を廃止し、ページ最終失敗を `AnalyzeRank` から `SnapController` へ `false` で伝播。CLIは終了コード2になる。部分DBは次回 `InitilizeDB` で作り直されるため削除せず、「不完全（要再実行）」とログに明記する
+  - `TagRankAnalyze` の外側20回×内側20回のリトライを3回に削減。最終失敗時はoffset・通信Status・metaStatus・errorCodeをErrLogへ残す
+  - 直列化で長時間化するため、`SnapShotAnalyze` は100ページごと、`TagRankAnalyze` は100ページごとに進捗を `StatusLog` へ出す。429時は「HTTP 429: 同一IPからの同時リクエスト数超過。時間を空けて再実行してください」と分かる注記をErrLog/StatusLogへ追加した
+- **設計判断**: プロセス内の `SemaphoreSlim` は見送った。根本原因はNASとPCの別プロセス・別マシン間の同時実行であり、プロセス内排他では解決しないため。再発防止はコメントとナレッジで行う。429のHTTP層と本文層は `InternetUtil.GetTooManyRequestsDelay` の同じ値を使い、待機方針の乖離を防ぐ。部分DBは削除せず失敗を非ゼロ終了で通知することを優先した
+- **検証**:
+  - `dotnet test UnitTest/UnitTest.csproj` **458件 PASS**（EXIT CODE=0）、`dotnet build nicorank2019.sln -c Release` 成功（EXIT CODE=0）、`git diff --check` 問題なし
+  - reviewerレビュー: 中2件（進捗ログ間隔5000が1回500ページ上限のため到達不能・HTTP層429の原因文言不足）を修正。低5件（total=0テスト・`Retry-After` HTTP-dateテスト・specsの試行回数文言・errorCodeの位置づけ・maxAttemptsとの相互作用注記）を修正。再レビューで「問題なし・マージ可」。残った低1件（HTTP-dateテストがパース成功を判別できない）もStopwatchで4秒未満を確認する形に修正した
+  - ユーザー実行確認（タグ検索）: 2026-12-04、`レズビアンのおじ*|レズビアンリスペクト*|黙！失神女色爺|ﾚｽﾞﾋﾞｱﾝのおじ*` の278件で集計成功。途中、releaseテスト環境の `ApiXML.db` が `SQLite Error 11: database disk image is malformed` で破損し、278件中277件が【集計後削除】になった。破損DBを `ApiXML.db.corrupt_20261204_2023` へ退避し、整合性 `ok` のDebugキャッシュ（128,702行・2026/10/03）から復旧。再実行で278件すべての動画情報取得・更新が完了し、SQLiteエラーは解消した。運用側 `T:\集計プログラム仮\DB\ApiXML.db` は `quick_check` / `integrity_check` とも `ok`（116,319行・2026/09/21〜11/30）で破損なしを確認した。この破損は429対応とは別のキャッシュDB問題であり、再発時は別Issueで調査する
+  - NAS実機検証（2026-12-04 20:33〜21:48 JST）: `/volume1/Temp/nicorank_SnapShot` を `nicorank_SnapShot_bak_20261204_203244` へ全量バックアップ後、`nicorankLib.dll` と `nicorank_SnapShot.Cli.dll` の2ファイルのみ配置（SHA256一致。deps/runtimeconfig/SQLiteネイティブは同一のため未変更）。`flock` で `snapshot.lock` を保持し、定期タスクとの二重実行を防止。`Snapshot version: last_modified=2026-12-04T06:46:21+09:00（更新済み）` を確認後、全期間を取得。終了コード0、`LogSnapshot_20261204.db` は419MB・9,068,832行・DBVersion 20261204/1.0.1.0・`integrity_check ok`・低再生1,035,764行。`nicorankerr.log` なし、429・無限ループなし。取得時間は約75分で、4並列＋重複取得の旧実装と同等以上だった。テスト用スクリプト・ログは `/volume1/Temp/nicorank_SnapShot_t057_test_20261204/` へ退避した
+- **残課題**: GitHubへのプッシュはユーザー指示待ち。NASの次回定期タスク（週1/月1）では新しい2 DLLが使われる。`ApiXML.db` 破損の再発時は別Issueでキャッシュ更新経路を調査する。タグ検索の件数二重取得（`CheckTagCountAsync` と `AnalyzeRank`）の解消は今回のスコープ外
+
 

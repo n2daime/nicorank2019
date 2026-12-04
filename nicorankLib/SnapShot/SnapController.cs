@@ -51,10 +51,10 @@ namespace nicorankLib.SnapShot
                         
                         if (!testObj.AnalyzeRank(dateTime,ref addDate, ref dataList, flgLimit1000))
                         {
-                            // 件数取得の失敗詳細は AnalyzeRank 側で ErrLog に残しているが、ここでも対象期間を残す。
+                            // 件数取得・ページ取得の失敗詳細は AnalyzeRank 側で ErrLog に残しているが、ここでも対象期間を残す。
                             // 理由は、Analyze 側の記録だけでは「全体のどの周回で止まったか」が追いにくく、片方だけ欠けても切り分けできるようにするため。
                             // StatusLog の文面は従来のまま変えない（運用の見た目維持）。
-                            ErrLog.GetInstance().Write($"{dateTime.ToShortDateString()}投稿動画のデータ取得に失敗しました（期間開始={dateTime:yyyy/MM/dd} 期間幅={addDate.Days}日 1000再生制限あり={flgLimit1000}）。詳細は直前の件数取得エラーを参照してください。");
+                            ErrLog.GetInstance().Write($"{dateTime.ToShortDateString()}投稿動画のデータ取得に失敗しました（期間開始={dateTime:yyyy/MM/dd} 期間幅={addDate.Days}日 1000再生制限あり={flgLimit1000}）。詳細は直前のエラーログを参照してください。取得済みのDBは不完全です。再実行してください。");
                             StatusLog.WriteLine($"{dateTime.ToShortDateString()}投稿動画のデータを取得中にエラー発生しました");
                             result = false;
                             break;
@@ -80,6 +80,12 @@ namespace nicorankLib.SnapShot
                             StatusLog.WriteLine("スナップショットDBへの登録に失敗しました");
                             result = false;
                         }
+                    }
+                    if (!result)
+                    {
+                        // ページ取得の失敗などで途中終了した場合、その日のDBは不完全なまま残る。
+                        // 次回実行時に InitilizeDB が削除して作り直すが、成功と誤認されないよう明示する（Issue #57）。
+                        StatusLog.WriteLine("スナップショットDBは不完全な状態で残っています。再実行してください。");
                     }
                 }
                 catch (Exception ex)

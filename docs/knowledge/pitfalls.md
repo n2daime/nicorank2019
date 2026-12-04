@@ -96,7 +96,7 @@
 - **症状**: 大量の動画情報取得（getthumbinfo 等）で連続アクセスすると 403（AccessDenied）になり、XML を取得できない
 - **対策（実装済み・NicoApi）**: 取得失敗時に `ManualResetEventSlim` で**全スレッドを一時停止**し、指数バックオフ（`1.5^retry × 1000ms`、最大100回）で再試行 → 成功したら再開
   - 各スレッド冒頭に `Sleep(rnd.Next(50,200))` のジッターを付与して同時アクセスを分散
-- **TxtDownLoad（InternetUtil）**: 最大20回リトライ。`ContentType == "application/xml"` の ProtocolError（403 相当）は**即断念**（再試行しない）。404 は呼び出し側が `retryOnNotFound: false` を指定した場合だけ即断念する（過去ランキングJSON用。既定は従来どおりリトライ）。それ以外は `2^retry×100ms`（上限30秒）の指数バックオフ + ランダム遅延。応答ヘッダー待ちのタイムアウトは既定100秒（従来どおり）で、過去ランキングJSONだけ `timeoutMs` で5秒を指定する（以前は `NicoranWebClient` が定義だけで未使用だった。Issue #53）
+- **TxtDownLoad（InternetUtil）**: 最大20回リトライ。`ContentType == "application/xml"` の ProtocolError（403 相当）は**即断念**（再試行しない）。404 は呼び出し側が `retryOnNotFound: false` を指定した場合だけ即断念する（過去ランキングJSON用。既定は従来どおりリトライ）。HTTP 429 は `TooManyRequests` として区別し、`Retry-After`（秒数・HTTP-date）を優先、無ければ5秒起点の指数バックオフ（上限60秒）で最大5回試行する（Issue #57）。それ以外は `2^retry×100ms`（上限30秒）の指数バックオフ + ランダム遅延。応答ヘッダー待ちのタイムアウトは既定100秒（従来どおり）で、過去ランキングJSONだけ `timeoutMs` で5秒を指定する（以前は `NicoranWebClient` が定義だけで未使用だった。Issue #53）
 
 ### 6. ニコ動の仕様変更への追従
 
@@ -303,3 +303,20 @@
 - **対策（実装済み）**: oldlog が約1時間リトライしても全term失敗（exit 2）したときだけ、`old-ranking/{term}/{yyyy-MM-dd}/file_name_list.json` へ `[]` を置く（`OldRankingMarker`）。nicorank2019 は daily の `[]` だけをメンテ日として自動登録する。404 は `retryOnNotFound: false` で即断念し、当日ならスキップ・過去日ならダイアログにする
 - **注意**: マーカーは `[]`（0バイト・空文字は不可）。既存データがあるフォルダは上書きしない。後からデータが公開された場合はマーカーを消し、`RankingDate` のメンテ行も手動で消す必要がある（自動再取得はしない）
 - **教訓**: 「データが無い」を外部のHTTPステータスから推測せず、運用側の明示的なマーカーとして表現する。404 は原因が複数あり、自動判定の根拠にしない
+
+### 30. Snapshot API v2の同時リクエスト制限（429）と並列取得（Issue #57・2026-12）
+
+- **症状**: 2026/12/03 の仕様変更後、スナップショットの全期間取得が HTTP 429（`TOO_MANY_REQUESTS`）で失敗する、またはページ取得の無限ループでハングする可能性があった。タグ検索も4並列のため、429時に長時間リトライしたうえで失敗し得た
+- **原因**:
+  - `SnapShotAnalyze` と `TagRankAnalyze` が100件ページングを4並列で取得しており、同一IPの同時リクエスト数制限に違反していた
+  - `InternetUtil` は429を汎用の通信失敗として扱い、`Retry-After` を見ずに指数バックオフしていた。`SnapShotAnalyze` のページ取得は `while(true)` で、失敗するたびに無期限に再試行していた
+  - ページ取得の戻り値が `AnalyzeRank` に無視され、ページ失敗が成功扱いのままDBが完成し得た
+  - `offset_end = offset + 100` を `offset <= offset_end` で回していたため、隣接タスクが境界ページを二重取得していた（`total=250` で 100 と 200 が二重、`total=1000` で全ページ二重＋`offset=1000` の空ページ）。リクエスト数が約1.7〜2倍になり、429を悪化させていた
+- **対策（実装済み）**:
+  - ページ取得を offset 昇順の直列ループに変更し、`TaskOffset` / `Parallel.ForEach` / `lock` を削除した
+  - 重複の原因だった境界条件をなくし、`offset < totalCount` の単純ループにした
+  - `TxtDownloadStatus.TooManyRequests` を追加し、HTTP 429 は `Retry-After` 優先・5秒起点の指数バックオフ（上限60秒）で最大5回試行する。HTTP 200 + `meta.status=429` は本文層で同じポリシーにより有界リトライする。`errorCode=TOO_MANY_REQUESTS` はログ・429注記の特定用で、リトライ判定は `meta.status` 非200で行う
+  - 通信エラーは `InternetUtil` に任せ、呼び出し側で掛け算にしない。本文エラーは3回程度で打ち切り、最終失敗は `AnalyzeRank` から `false` を返して `SnapController` が中断する。部分DBは残すが「不完全」とログに明記する
+  - 直列化で長時間化するため、100ページごとに進捗を `StatusLog` へ出す（1回の取得は5万件＝500ページ上限のため、5000ページでは一度も出力されない）
+- **運用上の注意**: NASの本取得とWindows PCのタグ検索は別プロセス・別マシンだが、同じ公開IPを使うため429になり得る。コード側の直列化では防げないので、本取得中はタグ検索を同時実行しない（時間帯を分ける）
+- **教訓**: 外部APIの利用制限は、HTTP層のリトライだけでなく、呼び出し側の並列度・リトライ回数・失敗伝播まで含めて設計する。取得系の `bool` を返すメソッドは呼び出し元が必ず見る。並列取得の境界条件は「最後のページを1回だけ取得するか」をテストで縛る

@@ -56,7 +56,7 @@ AnalyzeRank():
 | `JsonReaderWeekly` | 週刊用。JSON取得後に oldlog 配布の `ApiXML.db` を `ApiXmlCacheImporter` で取り込む（失敗時は本地継続。Issue #40） |
 | `JsonReaderDaily` / `Weekly` / `Monthly` / `Total` | 種別ごと。Weekly は直近の月曜まで遡る、Monthly は直近の1日まで |
 | `SPAnalyze` | SP 用。動画 ID リスト（改行区切り）を読み込み Ranking リスト化。仮集計では `IEnumerable<string>` を受け取る ctor でID列を直接 Ranking 化する（Issue #54） |
-| `TagRankAnalyze` | タグ検索用。snapshot v2 ライブ検索でID列を生成（件数→5万判定→100件×4並列→重複除去・ID順）。`LiveCounters`（ID→4数値）も保持しv2最新値モードの材料にする。差分は後段の SabunReader / TotalReader が行う |
+| `TagRankAnalyze` | タグ検索用。snapshot v2 ライブ検索でID列を生成（件数→5万判定→100件×直列→重複除去・ID順）。`LiveCounters`（ID→4数値）も保持しv2最新値モードの材料にする。差分は後段の SabunReader / TotalReader が行う |
 | `TyukanAnalyze` | 中間集計。`Dailylog.db` を使用。対象日リスト（メンテ日除外）を日別に `JsonReaderDaily` + `SabunReader` で集計し Dailylog に INSERT → 期間合計で中間ランキング生成 |
 
 ## Analyze/Official
@@ -138,13 +138,13 @@ AnalyzeRank():
 - `SnapController` — スナップショット一括取得エントリ。20070306 から現在まで 15 日間隔でループ。直近1年以内は 1000 再生制限なし URL、それ以前は制限あり URL。10000 件ごとに `SnapShotDB.RegistDB`
 - `SnapShotVersionChecker` — 更新チェック（Issue #38）。version エンドポイントの `last_modified` と実行日をJST日付比較し更新済み/未更新/確認不能の3値を返す。取得実行はしない（事後動作は呼び出し側）。日時パースは `DateParseHandling.None`（pitfalls 項目22）
 - `SnapShotVersionPoller` — 更新待ち制御（Issue #38）。5分ごと再チェック・最大1時間（定数化）。時計・待機は注入可（単体テストで実時間待ちなし）
-- `SnapShotAnalyze` — snapshot API リクエスト構築・並列ページング（4 並列）。総件数 5 万超なら期間を狭めて再試行。`":null"` → `":0"` 置換。進捗の件数表示は `StatusLog` 経由（WinForm・コンソール・Linux CLIの3経路で受け手を統一するため。Issue #43）
+- `SnapShotAnalyze` — snapshot API リクエスト構築・**直列ページング**（offset昇順・重複なし）。総件数 5 万超なら期間を狭めて再試行。`":null"` → `":0"` 置換。429はHTTP層（`InternetUtil`）と本文 `meta.status` の2層で検知し、有界リトライ後に失敗を `SnapController` へ伝播する（Issue #57）。直列化で長時間化するため100ページごとに進捗を `StatusLog` へ出す（1回の取得は5万件＝500ページ上限のため、5000ページでは一度も出力されない）。進捗の件数表示は `StatusLog` 経由（WinForm・コンソール・Linux CLIの3経路で受け手を統一するため。Issue #43）
 - `SnapShotRequest` — スナップショット検索API v2 の型付きリクエスト（Issue #19）。`q/targets/fields/filters/jsonFilter/_sort/_limit/_offset/_context` を保持し値のみ `EscapeDataString` で URL 生成。`_context` 既定 `WeeklyNicoranProgram`、`_limit/_offset` クランプ。`CreateTagSearch` はタグ検索用（jsonFilter＋数値・日付・種別を `filters[]` で指定。Issue #30）
 - `TagConditionParser` — タグ条件式（`A B|C*`）を jsonFilter に変換（Issue #30、条件式は #55 で空白ANDへ変更）。空白=AND（全角スペース・タブも区切り、全角は半角へ正規化）・`|`=OR・語尾の `*` だけ `tags` 部分一致・それ以外の位置の `*` はタグの文字。`&` はタグの文字。空条件・空ORグループはエラー
 - `TagSearchQuery` — タグ検索条件の受け渡し用 DTO（Issue #30）。`UseLiveCounter`（既定false。真ならv2最新値モード。Issue #35）
 - `TagSnapshotTimestamp` — データ時点ラベルの純粋整形（Issue #39）。`Format`（JST日＋05:00固定）・`TryFormat`（確認不能時はfalse）・`DataHour`／`DataMinute` 定数を持つ。UIから分離して単体テストで縛る
 - `SnapShotDB` — `LogSnapshot{yyyyMMdd}.db` の作成・登録（5000件バッチコミット・INSERT OR IGNORE・パラメータ再利用）。`ISQLiteCtrl` 注入可。旧 JSON ファイル読込（`GetJsonData`）も保持
-- `SnapShotJson` — レスポンス POCO
+- `SnapShotJson` — レスポンス POCO。`MetaJson` は `status` / `totalCount` / `id` に加え、429のログ・注記特定用の `errorCode` / `errorMessage` を保持する（リトライ判定は `meta.status` 非200。Issue #57）
 
 ## Common
 
@@ -166,7 +166,7 @@ AnalyzeRank():
 | `StatusLog` | 静的。`IStatusLogWriter` を注入するプラグイン方式（UI 側が実装を注入。未設定なら何も出さない）。ライブラリ層の進捗・状態通知・成否報告の唯一の表示経路（Issue #43。`--help` と受け手自体を除く） |
 | `ErrLog` | シングルトン。`nicorankerr.log` に追記（UTF8）。例外の詳細の記録先（Issue #43）。`Close()` で非 SilentMode ならキー入力待ちの表示のみ行う（入力待ち自体はしない） |
 | `DateConvert` | 日付 ↔ 文字列（yyyyMMdd / yyyyMMddHHmmss）変換 |
-| `InternetUtil` | HTTP ダウンロード（UA "WeeklyNicoranProgram"）。最大20回リトライ。403 相当（application/xml の ProtocolError）は即断念。それ以外は指数バックオフ |
+| `InternetUtil` | HTTP ダウンロード（UA "WeeklyNicoranProgram"）。最大20回リトライ。403 相当（application/xml の ProtocolError）は即断念。それ以外は指数バックオフ。HTTP 429 は `TooManyRequests` として区別し、`Retry-After` 優先・5秒起点の指数バックオフ（上限60秒）で最大5回試行する（Issue #57）。`GetTooManyRequestsDelay` は本文 `meta.status=429` の再試行でも共用する |
 | `IHttpDownloader` / `HttpWebDownloader` | 画像・HTML取得の抽象と実装（Issue #56）。`HttpWebRequest` で 403/429/404/5xx/通信エラーを区別し、タイムアウト30秒。画像DLでは書きかけファイルを削除する。既存 `InternetUtil` はリトライ回数・タイムアウトが今回の仕様に合わないため流用しない |
 | `ImageDownloader` | サムネイル・ユーザーアイコンの直接DL本体（Issue #56）。順次処理・`DownloadIntervalMs`=200ms・`RetryCount`=2・404は次候補・403/429は即見送り・既存スキップ/上書き（`.tmp`→`File.Replace`）・UserID重複排除・`IProgress` 通知。待機処理はテスト用に注入可 |
 | `ImageFileNaming`（static） | 既存 `.irv` と同じファイル名の純粋関数（Issue #56）。動画 `{RankTotal}.jpg`、ユーザー `{UserID}.jpg` / チャンネル `ch{UserID}.jpg` |
