@@ -61,6 +61,17 @@ namespace nicorankLib.SnapShot
 
             [JsonProperty("id")]
             public Guid Id { get; set; }
+
+            /// <summary>
+            /// エラー時のコード（例: TOO_MANY_REQUESTS）。HTTP 200でも本文の meta.status が
+            /// 429になる場合があるため、status と併せて429判定に使う（Issue #57）。
+            /// </summary>
+            [JsonProperty("errorCode")]
+            public string ErrorCode { get; set; }
+
+            /// <summary>エラー時のメッセージ。ログに原因を残すために保持する。</summary>
+            [JsonProperty("errorMessage")]
+            public string ErrorMessage { get; set; }
         }
     }
 

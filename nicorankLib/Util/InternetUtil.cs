@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -20,6 +21,12 @@ namespace nicorankLib.Util
         Success,
         NotFound,
         Failed,
+        /// <summary>
+        /// HTTP 429（同一IPからの同時リクエスト数超過）。待機して再試行したが解消しなかった場合に返す。
+        /// 呼び出し側が「通信断」ではなく「APIの利用制限」と切り分けられるようにするため、
+        /// Failed とは別の値にしている。
+        /// </summary>
+        TooManyRequests,
     }
 
     public class InternetUtil
@@ -42,6 +49,19 @@ namespace nicorankLib.Util
                 return w;
             }
         }
+
+        /// <summary>
+        /// HTTP 429（同時リクエスト数超過）の最大試行回数。
+        /// 通常の通信エラーは最大20回リトライするが、429は待機時間が長く、
+        /// 永続的な429で取得全体を長時間止めないよう、より小さい上限にする（Issue #57）。
+        /// </summary>
+        public const int TooManyRequestsMaxAttempts = 5;
+        /// <summary>HTTP 429の初回待機秒数。Retry-Afterが無い場合の指数バックオフの起点。</summary>
+        public const int TooManyRequestsBaseDelaySeconds = 5;
+        /// <summary>
+        /// HTTP 429の待機上限秒数。Retry-Afterが巨大でも運用を止めないため60秒で丸める。
+        /// </summary>
+        public const int TooManyRequestsMaxDelaySeconds = 60;
 
 
         /// <summary>
@@ -116,6 +136,7 @@ namespace nicorankLib.Util
                 Random random = new Random();
 
                 int attempts = Math.Max(1, maxAttempts);
+                int tooManyRequestsCount = 0;
                 for (int count = 0; count < attempts; count++)
                 {
                     // 前回試行の区分を引き継がない（404 の後に通信エラーで終わった場合に
@@ -133,22 +154,47 @@ namespace nicorankLib.Util
                     }
                     catch (WebException ex)
                     {
-                        if (ex.Status == WebExceptionStatus.ProtocolError)
+                        if (ex.Status == WebExceptionStatus.ProtocolError && ex.Response is HttpWebResponse httpResponse)
                         {
-                            if (ex.Response is HttpWebResponse httpResponse
-                                && httpResponse.StatusCode == HttpStatusCode.NotFound)
+                            // ProtocolError の Response は参照するだけでも確実に閉じる。
+                            // 閉じないと .NET Framework は接続をプールへ返さず、429が続いたときに
+                            // 後続リクエストが空き接続待ちで止まる（Issue #57）。
+                            using (httpResponse)
                             {
-                                status = TxtDownloadStatus.NotFound;
-                                if (!retryOnNotFound)
+                                if ((int)httpResponse.StatusCode == 429)
                                 {
-                                    // 404 は「データが無い」の確定。再試行しても結果は変わらない
+                                    // 429は「同一IPからの同時リクエスト数超過」。通常の通信エラーとは
+                                    // 原因が異なるため、Retry-After を優先し、無ければ5秒から
+                                    // 60秒上限の指数バックオフで待つ。429だけは試行上限5回に抑え、
+                                    // 永続的な429で取得全体が長時間止まらないようにする。
+                                    status = TxtDownloadStatus.TooManyRequests;
+                                    tooManyRequestsCount++;
+                                    if (tooManyRequestsCount >= TooManyRequestsMaxAttempts)
+                                    {
+                                        break;
+                                    }
+                                    TimeSpan delay = GetTooManyRequestsDelay(httpResponse, tooManyRequestsCount - 1);
+                                    if (delay > TimeSpan.Zero)
+                                    {
+                                        Thread.Sleep(delay);
+                                    }
+                                    continue;
+                                }
+
+                                if (httpResponse.StatusCode == HttpStatusCode.NotFound)
+                                {
+                                    status = TxtDownloadStatus.NotFound;
+                                    if (!retryOnNotFound)
+                                    {
+                                        // 404 は「データが無い」の確定。再試行しても結果は変わらない
+                                        break;
+                                    }
+                                }
+                                else if (httpResponse.ContentType == "application/xml")
+                                {
+                                    //真面目にやるのであれば中身をちゃんと解析するべきだが、AccessDeniedと見直して、再試行を抜ける
                                     break;
                                 }
-                            }
-                            else if (ex.Response != null && ex.Response.ContentType == "application/xml")
-                            {
-                                //真面目にやるのであれば中身をちゃんと解析するべきだが、AccessDeniedと見直して、再試行を抜ける
-                                break;
                             }
                         }
                         // リトライ時は指数バックオフで待つ。進捗の直接Console出力は行わない（表示は呼び出し側のStatusLogに任せる。Issue #43）。
@@ -186,13 +232,55 @@ namespace nicorankLib.Util
             // 読み込み途中で例外が出た場合に成功扱いになる可能性があった（Issue #53）。
             if (!success)
             {
-                if (status != TxtDownloadStatus.NotFound)
+                if (status != TxtDownloadStatus.NotFound && status != TxtDownloadStatus.TooManyRequests)
                 {
                     status = TxtDownloadStatus.Failed;
                 }
                 return false;
             }
             return true;
+        }
+
+        /// <summary>
+        /// 429時の待機時間を返す。Retry-After が秒数・HTTP-date のどちらでも受け付け、
+        /// 上限60秒に丸める。ヘッダーが無い・不正な場合は指数バックオフ（5秒起点）にする。
+        /// </summary>
+        private static TimeSpan GetTooManyRequestsDelay(HttpWebResponse response, int retryIndex)
+        {
+            string retryAfter = response.Headers["Retry-After"];
+            if (!string.IsNullOrWhiteSpace(retryAfter))
+            {
+                if (int.TryParse(retryAfter, NumberStyles.Integer, CultureInfo.InvariantCulture, out int seconds))
+                {
+                    return TimeSpan.FromSeconds(ClampTooManyRequestsSeconds(seconds));
+                }
+                if (DateTimeOffset.TryParse(retryAfter, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out DateTimeOffset retryAt))
+                {
+                    double waitSeconds = (retryAt - DateTimeOffset.UtcNow).TotalSeconds;
+                    return TimeSpan.FromSeconds(ClampTooManyRequestsSeconds(waitSeconds));
+                }
+            }
+            return GetTooManyRequestsDelay(retryIndex);
+        }
+
+        /// <summary>
+        /// 429時の指数バックオフ（5秒、10秒、20秒、40秒、60秒…）。
+        /// HTTP 429 と HTTP 200＋meta.status=429 の両方で同じ値を使い、
+        /// HTTP層と本文層で待機方針がずれないようにする（Issue #57）。
+        /// </summary>
+        public static TimeSpan GetTooManyRequestsDelay(int retryIndex)
+        {
+            double seconds = TooManyRequestsBaseDelaySeconds * Math.Pow(2, Math.Max(0, retryIndex));
+            return TimeSpan.FromSeconds(Math.Min(seconds, TooManyRequestsMaxDelaySeconds));
+        }
+
+        private static double ClampTooManyRequestsSeconds(double seconds)
+        {
+            if (seconds < 0)
+            {
+                return 0;
+            }
+            return Math.Min(seconds, TooManyRequestsMaxDelaySeconds);
         }
         /// <summary>
         /// インターネット上のファイルを保存する

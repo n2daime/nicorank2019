@@ -173,6 +173,21 @@ namespace UnitTest.nicorankLib.SnapShot
             Assert.AreEqual(0, snapshot.Data[0].CountLike);
         }
 
+        [TestMethod]
+        public void FromJson_Meta429_ParsesErrorCode()
+        {
+            // HTTP 200 + meta.status=429 の本文エラーを呼び出し側で判定できること（Issue #57）
+            const string json =
+                "{\"meta\":{\"status\":429,\"totalCount\":0,\"errorCode\":\"TOO_MANY_REQUESTS\",\"errorMessage\":\"too many concurrent requests. please retry later\"},\"data\":[]}";
+
+            var snapshot = SnapShotJson.FromJson(json);
+
+            Assert.IsNotNull(snapshot);
+            Assert.AreEqual(429, snapshot.Meta.Status);
+            Assert.AreEqual("TOO_MANY_REQUESTS", snapshot.Meta.ErrorCode);
+            Assert.AreEqual("too many concurrent requests. please retry later", snapshot.Meta.ErrorMessage);
+        }
+
         private static Dictionary<string, string> ParseQuery(string url)
         {
             var result = new Dictionary<string, string>();

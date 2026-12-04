@@ -4,7 +4,7 @@ using nicorankLib.Util;
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Threading.Tasks;
+using System.Threading;
 
 namespace nicorankLib.Analyze.Input
 {
@@ -18,10 +18,14 @@ namespace nicorankLib.Analyze.Input
         public const long MaxTotalCount = 50000;
         /// <summary>1回の取得件数（API上限）</summary>
         protected const int PageSize = 100;
-        /// <summary>ページ取得の並列数</summary>
-        protected const int MaxDegreeOfParallelism = 4;
-        /// <summary>1リクエストあたりの最大リトライ回数</summary>
-        protected const int MaxRetryCount = 20;
+        /// <summary>
+        /// 1リクエストあたりの最大試行回数。通信エラーは InternetUtil が最大20回再試行するため、
+        /// ここでは HTTP 200 + meta.status 非200（429/503等）の本文エラーだけを対象にする。
+        /// 旧実装は外側20回 × 内側20回で最大400リクエストになり、429を悪化させていた（Issue #57）。
+        /// </summary>
+        protected const int MaxRetryCount = 3;
+        /// <summary>進捗ログの間隔（ページ数）。最大500ページなので100ページごとに出す。</summary>
+        private const int ProgressLogPageInterval = 100;
 
         public DateTime AnalyzeTime { get; protected set; }
         public TagSearchQuery Query { get; protected set; }
@@ -100,88 +104,123 @@ namespace nicorankLib.Analyze.Input
         }
 
         /// <summary>
-        /// 検索のヒット件数を取得する
+        /// 検索のヒット件数を取得する。
+        /// 通信エラーは InternetUtil が最大20回再試行済みのため、ここでは繰り返さない。
+        /// HTTP 200 + meta.status 非200（429/503等）の本文エラーだけを有界リトライする（Issue #57）。
         /// </summary>
         protected bool GetTotalCount(string jsonFilter, out long totalCount)
         {
             totalCount = 0;
             string url = CreateRequestUrl(jsonFilter, 0, 0);
+            TxtDownloadStatus lastStatus = TxtDownloadStatus.Failed;
+            SnapShotJson info = null;
             for (int retry = 0; retry < MaxRetryCount; retry++)
             {
-                if (!DownloadText(url, out string jsonText))
+                if (!DownloadText(url, out string jsonText, out lastStatus))
                 {
-                    continue;
+                    StatusLog.WriteLine($"タグ検索の件数取得に失敗しました（通信Status={lastStatus}）");
+                    return false;
                 }
-                var info = ParseResponse(jsonText);
-                if (info?.Meta == null || info.Meta.Status != 200)
+
+                info = ParseResponse(jsonText);
+                if (info?.Meta == null)
                 {
-                    continue;
+                    // 応答の欠落・破損は再試行で直る可能性があるため、有界リトライする
                 }
-                totalCount = info.Meta.TotalCount;
-                return true;
+                else if (info.Meta.Status == 200)
+                {
+                    totalCount = info.Meta.TotalCount;
+                    return true;
+                }
+                else if (info.Meta.Status == 400)
+                {
+                    // パラメータ不正は再試行しても結果が変わらない
+                    break;
+                }
+
+                if (retry + 1 < MaxRetryCount)
+                {
+                    SleepBeforeRetry(InternetUtil.GetTooManyRequestsDelay(retry));
+                }
             }
-            StatusLog.WriteLine("タグ検索の件数取得に失敗しました");
+            StatusLog.WriteLine($"タグ検索の件数取得に失敗しました（通信Status={lastStatus} metaStatus={info?.Meta?.Status} errorCode={info?.Meta?.ErrorCode}）");
             return false;
         }
 
         /// <summary>
-        /// 全ページを取得して動画データ列（ID重複除去・ID順）を生成する
+        /// 全ページを取得して動画データ列（ID重複除去・ID順）を生成する。
+        /// 公式ガイドの「リクエストは並列にせず、前の応答を受け取ってから次を送る」に従い、
+        /// offset 昇順の直列取得にする（Issue #57）。
         /// </summary>
         protected List<SnapShotJson.SnapShotJsonData> CollectContentData(string jsonFilter, long totalCount)
         {
             var dataMap = new Dictionary<string, SnapShotJson.SnapShotJsonData>();
-            var lockObj = new object();
-            bool failed = false;
-            var offsets = new List<long>();
+            long totalPages = (totalCount + PageSize - 1) / PageSize;
+            int pageCount = 0;
             for (long offset = 0; offset < totalCount; offset += PageSize)
             {
-                offsets.Add(offset);
-            }
-            Parallel.ForEach(offsets, new ParallelOptions() { MaxDegreeOfParallelism = MaxDegreeOfParallelism }, (offset) =>
-            {
                 string url = CreateRequestUrl(jsonFilter, PageSize, offset);
-                bool ok = false;
-                for (int retry = 0; retry < MaxRetryCount; retry++)
+                if (!TryGetPage(url, offset, out SnapShotJson info))
                 {
-                    if (!DownloadText(url, out string jsonText))
+                    StatusLog.WriteLine("タグ検索の取得に失敗しました");
+                    return null;
+                }
+
+                if (info.Data != null)
+                {
+                    foreach (var data in info.Data)
                     {
-                        continue;
-                    }
-                    var info = ParseResponse(jsonText);
-                    if (info?.Meta == null || info.Meta.Status != 200 || info.Data == null)
-                    {
-                        continue;
-                    }
-                    lock (lockObj)
-                    {
-                        foreach (var data in info.Data)
+                        // 重複は先勝ち。直列取得のため offset 昇順で最初に現れた値を残す
+                        if (!string.IsNullOrEmpty(data.ID) && !dataMap.ContainsKey(data.ID))
                         {
-                            // 重複は先勝ち。ページ取得が4並列のため取得中のライブ変動時はどちらが残るか不定だが、
-                            // 同一動画の数秒差の変動で順位への実害は小さく、確定順序化のコストに見合わないため許容する
-                            if (!string.IsNullOrEmpty(data.ID) && !dataMap.ContainsKey(data.ID))
-                            {
-                                dataMap.Add(data.ID, data);
-                            }
+                            dataMap.Add(data.ID, data);
                         }
                     }
-                    ok = true;
-                    break;
                 }
-                if (!ok)
+
+                pageCount++;
+                if (pageCount % ProgressLogPageInterval == 0 && pageCount < totalPages)
                 {
-                    lock (lockObj)
-                    {
-                        failed = true;
-                    }
-                    ErrLog.GetInstance().Write(new Exception($"タグ検索のページ取得に失敗しました offset={offset}"));
+                    StatusLog.WriteLine($"タグ検索の取得進捗: {pageCount}/{totalPages} ページ");
                 }
-            });
-            if (failed)
-            {
-                StatusLog.WriteLine("タグ検索の取得に失敗しました");
-                return null;
             }
             return dataMap.Values.OrderBy(data => data.ID, StringComparer.Ordinal).ToList();
+        }
+
+        /// <summary>
+        /// 1ページ取得。通信エラーは InternetUtil が再試行済みのため繰り返さず、
+        /// HTTP 200 + meta.status 非200（429/503等）の本文エラーだけを有界リトライする。
+        /// </summary>
+        private bool TryGetPage(string url, long offset, out SnapShotJson info)
+        {
+            info = null;
+            TxtDownloadStatus lastStatus = TxtDownloadStatus.Failed;
+            for (int retry = 0; retry < MaxRetryCount; retry++)
+            {
+                if (!DownloadText(url, out string jsonText, out lastStatus))
+                {
+                    ErrLog.GetInstance().Write(new Exception($"タグ検索のページ取得に失敗しました offset={offset} 通信Status={lastStatus}"));
+                    return false;
+                }
+
+                info = ParseResponse(jsonText);
+                if (info?.Meta != null && info.Meta.Status == 200 && info.Data != null)
+                {
+                    return true;
+                }
+
+                if (info?.Meta != null && info.Meta.Status == 400)
+                {
+                    break;
+                }
+
+                if (retry + 1 < MaxRetryCount)
+                {
+                    SleepBeforeRetry(InternetUtil.GetTooManyRequestsDelay(retry));
+                }
+            }
+            ErrLog.GetInstance().Write(new Exception($"タグ検索のページ取得で Status=200 が返りませんでした offset={offset} 通信Status={lastStatus} metaStatus={info?.Meta?.Status} errorCode={info?.Meta?.ErrorCode}"));
+            return false;
         }
 
         /// <summary>
@@ -198,9 +237,20 @@ namespace nicorankLib.Analyze.Input
         /// <summary>
         /// HTTP取得（単体テストで差し替える想定）
         /// </summary>
-        protected virtual bool DownloadText(string url, out string text)
+        protected virtual bool DownloadText(string url, out string text, out TxtDownloadStatus status)
         {
-            return InternetUtil.TxtDownLoad(url, out text);
+            return InternetUtil.TxtDownLoad(url, out text, out status);
+        }
+
+        /// <summary>
+        /// 再試行前の待機（単体テストで実時間待ちを避けるため差し替え可能にする）
+        /// </summary>
+        protected virtual void SleepBeforeRetry(TimeSpan delay)
+        {
+            if (delay > TimeSpan.Zero)
+            {
+                Thread.Sleep(delay);
+            }
         }
 
         /// <summary>

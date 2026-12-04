@@ -1,27 +1,33 @@
-﻿using Newtonsoft.Json;
-using nicorankLib.Common;
-using nicorankLib.Util;
-using nicorankLib.Util.Text;
+﻿using nicorankLib.Util;
 using System;
 using System.Collections.Generic;
-using System.IO;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
-using static nicorankLib.SnapShot.SnapShotJson;
+using System.Threading;
 
 namespace nicorankLib.SnapShot
 {
     public class SnapShotAnalyze
     {
-        protected class TaskOffset
-        {
-            public long offset_start = 0;
-            public long offset_end = 0;
-        }
+        /// <summary>1回のAPI取得件数（公式上限）。</summary>
+        private const int PageSize = 100;
 
-        DateTime startDate;
-        DateTime endDate;
+        /// <summary>
+        /// 1ページあたりの最大試行回数。通信エラーは InternetUtil が最大20回再試行するため、
+        /// ここでは HTTP 200 + meta.status 非200（429/503等）の本文エラーだけを対象にする。
+        /// 429の待機は InternetUtil.GetTooManyRequestsDelay と同じ値を使う（Issue #57）。
+        /// </summary>
+        private const int MaxPageAttempts = 3;
+
+        /// <summary>件数取得の最大試行回数。ページ取得と同じく本文エラーだけを対象にする。</summary>
+        private const int MaxCountAttempts = 3;
+
+        /// <summary>
+        /// 進捗ログの間隔（ページ数）。直列化で取得時間が長くなるため、
+        /// 期間ごとの1行だけだと停止して見える。5000ページ（約50万件）ごとに出す。
+        /// </summary>
+        private const int ProgressLogPageInterval = 5000;
+
+        private DateTime startDate;
+        private DateTime endDate;
 
         /// <summary>
         /// 期間指定のリクエストURLを生成する（Issue #19。string.Format 直書きの代替）
@@ -31,172 +37,179 @@ namespace nicorankLib.SnapShot
             return SnapShotRequest.CreateRange(startDate, endDate, limit, offset, flgLimit1000).ToUrl();
         }
 
-        List<SnapShotJson> dataList;
+        /// <summary>
+        /// HTTP取得。単体テストで差し替えるための入口（TagRankAnalyze と同型）。
+        /// </summary>
+        protected virtual bool DownloadText(string url, out string text, out TxtDownloadStatus status)
+        {
+            return InternetUtil.TxtDownLoad(url, out text, out status);
+        }
 
         /// <summary>
-        /// ランキング情報を取得する
+        /// 再試行前の待機。単体テストで実時間待ちを避けるため差し替え可能にする。
         /// </summary>
-        /// <param name="rankings"></param>
-        /// <returns></returns>
-        public bool AnalyzeRank(DateTime dateTime,ref TimeSpan addDate ,ref List<SnapShotJson> dataList,bool flgLimit1000)
+        protected virtual void SleepBeforeRetry(TimeSpan delay)
         {
-            this.dataList = dataList;
+            if (delay > TimeSpan.Zero)
+            {
+                Thread.Sleep(delay);
+            }
+        }
 
-            TimeSpan DATERANGE_MIN = new TimeSpan(1,0,0,0);
-
+        /// <summary>
+        /// ランキング情報を取得する。
+        /// 公式ガイドの「リクエストは並列にせず、前の応答を受け取ってから次を送る」に従い、
+        /// ページ取得は offset 昇順の直列ループにする（Issue #57）。
+        /// </summary>
+        public bool AnalyzeRank(DateTime dateTime, ref TimeSpan addDate, ref List<SnapShotJson> dataList, bool flgLimit1000)
+        {
             startDate = dateTime.Date;
-            SnapShotJson snapShotInfo = null;
+
+            SnapShotJson countInfo = null;
             while (true)
             {
-
                 endDate = dateTime.Date.Add(addDate);
 
-                // 件数取得用のURLを計算する
-                string fileURL = CreateRequestUrl(0, 0, flgLimit1000);
-                
-
-                for (int retry = 0; retry < 20; retry++)
+                // 件数取得（5万件を超える期間は1日ずつ狭める）
+                string countUrl = CreateRequestUrl(0, 0, flgLimit1000);
+                if (!TryGetCount(countUrl, flgLimit1000, out countInfo))
                 {
-
-                    if (!InternetUtil.TxtDownLoad(fileURL, out string fileListJsonText))
-                    {
-                        //失敗
-                        // 件数取得のダウンロード失敗はここで即 false になる（InternetUtil 側で20回再試行済みのため、この層では繰り返さない）。
-                        // 何も残さず返すと SnapController 側も StatusLog だけで終わり、nicorankerr.log が出ず原因不明になる（Issue #48）。
-                        // そのため期間・制限フラグ・失敗種別を ErrLog に残してから返す。取得の挙動自体は変えない。
-                        ErrLog.GetInstance().Write($"スナップショット件数取得のダウンロードに失敗しました（期間={startDate:yyyy/MM/dd}～{endDate:yyyy/MM/dd} 1000再生制限あり={flgLimit1000}）。");
-                        return false;
-                    }
-
-                    //
-                    snapShotInfo = SnapShotJson.FromJson(fileListJsonText);
-                    if (snapShotInfo?.Meta == null)
-                    {
-                        // 応答に meta がない（null・meta 欠落）場合は同じ URL の再試行で直る性質ではないため、20回の繰り返しに入れず即失敗とする。
-                        // 元の実装ではここで例外終了していた経路であり、即時終了の意味は保ちつつ原因を残す（Issue #48）。
-                        ErrLog.GetInstance().Write($"スナップショット件数取得の応答に meta がありませんでした（期間={startDate:yyyy/MM/dd}～{endDate:yyyy/MM/dd} 1000再生制限あり={flgLimit1000}）。");
-                        return false;
-                    }
-                    if (snapShotInfo.Meta.Status != 200)
-                    {
-                        continue;
-                    }
-                    break;
-                }
-                if (snapShotInfo?.Meta.Status != 200)
-                {
-                    // 20回繰り返しても Status=200 が返らない場合の失敗。ダウンロード自体は通っているため、最後に見た Status を残す。
-                    // Status 未取得の場合（初回から Status が返らない等）は不明として残す。理由は次回の切り分けで「通信失敗か API 異常か」を分けるため。
-                    string lastStatus = snapShotInfo?.Meta?.Status.ToString() ?? "不明";
-                    string lastTotal = snapShotInfo?.Meta?.TotalCount.ToString() ?? "不明";
-                    ErrLog.GetInstance().Write($"スナップショット件数取得で Status=200 が返りませんでした（期間={startDate:yyyy/MM/dd}～{endDate:yyyy/MM/dd} 1000再生制限あり={flgLimit1000} 最終Status={lastStatus} TotalCount={lastTotal}）。");
                     return false;
                 }
-                if (snapShotInfo?.Meta.TotalCount >= 50000 && DATERANGE_MIN < addDate)
+
+                if (countInfo.Meta.TotalCount >= 50000 && addDate > TimeSpan.FromDays(1))
                 {
-                    // 10万件を超えたらアウト
-                    // 自主規制で5万制限
-                    addDate = addDate.Add(new TimeSpan(-1, 0, 0, 0));
+                    // 10万件を超えたらアウト。自主規制で5万制限
+                    addDate = addDate.Add(TimeSpan.FromDays(-1));
                     continue;
                 }
-                else
+                break;
+            }
+
+            long totalCount = countInfo.Meta.TotalCount;
+            StatusLog.WriteLine($"{dateTime.ToShortDateString()} ～{dateTime.Add(addDate).ToShortDateString()} 投稿動画のデータ {totalCount} 件を取得しています...");
+
+            if (totalCount <= 0)
+            {
+                return true;
+            }
+
+            long totalPages = (totalCount + PageSize - 1) / PageSize;
+            int pageCount = 0;
+            for (long offset = 0; offset < totalCount; offset += PageSize)
+            {
+                if (!TryGetPage(offset, flgLimit1000, out SnapShotJson page))
                 {
-                    break;
+                    ErrLog.GetInstance().Write($"スナップショットページ取得に失敗しました（期間={startDate:yyyy/MM/dd}～{endDate:yyyy/MM/dd} offset={offset} 1000再生制限あり={flgLimit1000}）。取得済みのDBは不完全です。再実行してください。");
+                    return false;
+                }
+
+                dataList.Add(page);
+                pageCount++;
+
+                if (pageCount % ProgressLogPageInterval == 0 && pageCount < totalPages)
+                {
+                    long fetched = Math.Min(offset + PageSize, totalCount);
+                    StatusLog.WriteLine($"{startDate:yyyy/MM/dd}～{endDate:yyyy/MM/dd} 進捗: {pageCount}/{totalPages} ページ（{fetched}/{totalCount} 件）");
                 }
             }
-            // 進捗はStatusLog経由で出す。直接Consoleに書くと、WinForm・コンソール・Linux CLIの3経路で受け手がばらつき、画面欠落や書式不統一になるため（Issue #43）。
-            // SnapControllerの前後行は既にStatusLogであり、ここだけConsoleでは不整合になる。
-            StatusLog.WriteLine($"{dateTime.ToShortDateString()} ～{dateTime.Add(addDate).ToShortDateString()} 投稿動画のデータ {snapShotInfo?.Meta.TotalCount} 件を取得しています...");
-            // マルチスレッドで取得する
-            int threadMax = 4;// config.ThreadMax;
-            var snapShotTaskList = new List<TaskOffset>(threadMax);
-
-            // 1スレッド毎の件数を計算する
-            long snapShotMaxOffSet = (long)(Math.Ceiling(snapShotInfo.Meta.TotalCount / (double)threadMax));
-
-            for (int offset = 0; offset < snapShotInfo.Meta.TotalCount; offset+= 100)
-            {
-                var taskInfo = new TaskOffset()
-                {
-                    offset_start = offset,
-                    offset_end   = Math.Min(offset+100, snapShotInfo.Meta.TotalCount)
-                };
-
-                snapShotTaskList.Add(taskInfo);
-
-            }
-
-
-            Parallel.ForEach(snapShotTaskList,new ParallelOptions() {  MaxDegreeOfParallelism = threadMax }, (taskOffset) =>
-            {
-                SetRequestResult(taskOffset, flgLimit1000);
-            });
-
             return true;
         }
 
-        object lockObj = new object();
-
-		protected bool SetRequestResult(TaskOffset taskOffset, bool flgLimit1000)
+        /// <summary>
+        /// 件数取得。通信エラーは InternetUtil が再試行済みのため再試行せず、
+        /// HTTP 200 + meta.status 非200（429/503等）の本文エラーだけを有界リトライする。
+        /// </summary>
+        private bool TryGetCount(string url, bool flgLimit1000, out SnapShotJson info)
         {
-
-
-            for (long offset = taskOffset.offset_start; offset <= taskOffset.offset_end; offset+= 100)
+            info = null;
+            TxtDownloadStatus lastStatus = TxtDownloadStatus.Failed;
+            for (int attempt = 0; attempt < MaxCountAttempts; attempt++)
             {
-            //    string FileName = $@"Snap\{dateTime.ToString("yyyyMM")}\{dateTime.ToString("dd")}\{offset:00000000}.json";
-            //    if (File.Exists(FileName))
-            //    {
-            //        continue;
-            //    }
-
-
-                SnapShotJson snapShotInfo = null;
-                string fileListJsonText = "";
-
-                // 件数取得時と同じ flgLimit1000 でURLを生成する（旧実装は常に1000制限URLだった不整合を解消。Issue #19）
-                string fileURL = CreateRequestUrl(100, offset, flgLimit1000);
-
-                
-                while(true)//for (int retry = 0; retry < 20; retry++)
+                if (!DownloadText(url, out string text, out lastStatus))
                 {
-                    try
-                    {
-                        if (!InternetUtil.TxtDownLoad(fileURL, out fileListJsonText))
-                        {
-                            //失敗
-                            continue;
-                        }
-                        fileListJsonText = fileListJsonText.Replace(":null", ":0");
-                        snapShotInfo = SnapShotJson.FromJson(fileListJsonText);
-                        if (snapShotInfo.Meta.Status != 200)
-                        {
-                            continue;
-                        }
-                    }
-					catch(Exception ex)
-                    {
-                        ErrLog.GetInstance().Write(ex);
-                        continue;
-                    }                    
+                    ErrLog.GetInstance().Write($"スナップショット件数取得のダウンロードに失敗しました（期間={startDate:yyyy/MM/dd}～{endDate:yyyy/MM/dd} 1000再生制限あり={flgLimit1000} status={lastStatus}）。");
+                    return false;
+                }
+
+                if (TryParse(text, out info) && info?.Meta != null && info.Meta.Status == 200)
+                {
+                    return true;
+                }
+
+                // パラメータ不正（400）は再試行しても結果が変わらないため即失敗する
+                if (info?.Meta != null && info.Meta.Status == 400)
+                {
                     break;
                 }
-                if (snapShotInfo?.Meta.Status != 200)
-                {
-                    continue;
-                }
 
-                lock (lockObj)
-                {                    
-                    var workJson = SnapShotJson.FromJson(fileListJsonText);
-                    this.dataList.Add(workJson);
-                    //var textUtil = new TextUtil();
-                    //textUtil.WriteOpen(FileName, true);
-                    //textUtil.WriteText(fileListJsonText);
-                    //textUtil.WriteClose();
+                if (attempt + 1 < MaxCountAttempts)
+                {
+                    SleepBeforeRetry(InternetUtil.GetTooManyRequestsDelay(attempt));
                 }
             }
-            return true;
+
+            string lastMetaStatus = info?.Meta?.Status.ToString() ?? "不明";
+            string lastErrorCode = info?.Meta?.ErrorCode ?? "不明";
+            ErrLog.GetInstance().Write($"スナップショット件数取得で Status=200 が返りませんでした（期間={startDate:yyyy/MM/dd}～{endDate:yyyy/MM/dd} 1000再生制限あり={flgLimit1000} 最終Status={lastMetaStatus} errorCode={lastErrorCode} 通信Status={lastStatus}）。");
+            return false;
         }
 
+        /// <summary>
+        /// 1ページ取得。通信エラーは InternetUtil が再試行済みのため再試行せず、
+        /// HTTP 200 + meta.status 非200（429/503等）の本文エラーだけを有界リトライする。
+        /// </summary>
+        private bool TryGetPage(long offset, bool flgLimit1000, out SnapShotJson page)
+        {
+            page = null;
+            string url = CreateRequestUrl(PageSize, offset, flgLimit1000);
+            TxtDownloadStatus lastStatus = TxtDownloadStatus.Failed;
+            for (int attempt = 0; attempt < MaxPageAttempts; attempt++)
+            {
+                if (!DownloadText(url, out string text, out lastStatus))
+                {
+                    ErrLog.GetInstance().Write($"スナップショットページ取得のダウンロードに失敗しました（期間={startDate:yyyy/MM/dd}～{endDate:yyyy/MM/dd} offset={offset} 1000再生制限あり={flgLimit1000} status={lastStatus}）。");
+                    return false;
+                }
+
+                // カウンタが null の場合は long 直結のデシリアライズが失敗するため 0 に置換する（Issue #19）
+                text = text.Replace(":null", ":0");
+                if (TryParse(text, out page) && page?.Meta != null && page.Meta.Status == 200)
+                {
+                    return true;
+                }
+
+                // パラメータ不正（400）は再試行しても結果が変わらないため即失敗する
+                if (page?.Meta != null && page.Meta.Status == 400)
+                {
+                    break;
+                }
+
+                if (attempt + 1 < MaxPageAttempts)
+                {
+                    SleepBeforeRetry(InternetUtil.GetTooManyRequestsDelay(attempt));
+                }
+            }
+
+            string lastMetaStatus = page?.Meta?.Status.ToString() ?? "不明";
+            string lastErrorCode = page?.Meta?.ErrorCode ?? "不明";
+            ErrLog.GetInstance().Write($"スナップショットページ取得で Status=200 が返りませんでした（期間={startDate:yyyy/MM/dd}～{endDate:yyyy/MM/dd} offset={offset} 1000再生制限あり={flgLimit1000} 最終Status={lastMetaStatus} errorCode={lastErrorCode} 通信Status={lastStatus}）。");
+            return false;
+        }
+
+        private static bool TryParse(string text, out SnapShotJson info)
+        {
+            try
+            {
+                info = SnapShotJson.FromJson(text);
+                return info != null;
+            }
+            catch (Exception ex)
+            {
+                ErrLog.GetInstance().Write(ex);
+                info = null;
+                return false;
+            }
+        }
     }
 }

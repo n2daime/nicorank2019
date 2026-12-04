@@ -38,6 +38,7 @@
   - `nicorank_SnapShot.csproj /get` のように任意の引数1つ以上でコンソールモード（引数の中身は解釈されない）
 - コンソールモード: `new SnapController().GetSnapShotAsync().Result` を実行
 - UI モード（`Form1.cs`）: 「OK」ボタンでまず `SnapShotVersionChecker` で更新確認（Issue #38）。未更新なら日時入りのOK/キャンセル確認ダイアログ（キャンセルは取得せず終了）、確認不能ならエラーダイアログで中断。更新済み（またはダイアログでOK）の場合のみ `SnapController.GetSnapShotAsync()` を await。完了後、チェックボックス ON なら TaskDialog で 30 秒カウントダウン後に `Application.SetSuspendState`（PC サスペンド）、OFF なら即終了
+- 取得は公式ガイドの同時リクエスト制限に従い直列（Issue #57）。HTTP 429は `InternetUtil`、HTTP 200 + `meta.status=429` は本文層で検知し、`Retry-After` または指数バックオフ（上限60秒）で有界リトライする。最終失敗時はDBを不完全なまま残すが、再実行を促すログを出す。直列化で全期間取得は長時間化するため、NASの月1＋週1の実行枠と、PCのタグ検索を同時実行しない運用に注意する
 - **ビルド**: .NET Framework 4.8。WindowsAPICodePack-Core 1.1.2。Costura.Fody 6.2.0
 
 ## nicorank_SnapShot.Cli（スナップショット取得の Linux 版。Issue #37）
@@ -46,6 +47,7 @@
 
 - 起動: `--help` / `-h` で使い方表示（終了コード 0）。それ以外（引数なし含む）は更新確認後に取得を実行する（既存コンソールモードが引数の中身を解釈しない運用に合わせた）
 - 取得前に `SnapShotVersionPoller` で更新待ち（Issue #38）。未更新／確認不能の間は5分ごとに最大1時間リトライし、毎回 `last_modified` をログ出力。更新検知したら通常取得、1時間待っても更新なしなら取得せず終了コード2（`InitilizeDB` に触れない。リトライタイムアウトであることを `nicorankerr.log` に記録しNASメールで通知）
+- 取得は直列で、429は有界リトライ後に失敗として終了コード2にする（Issue #57）。全期間取得は直列化で長時間化するため、月1＋週1タスクの時間枠に収まるかを実測で確認する。NASの本取得中にPCのタグ検索を同時実行すると同一公開IPで429になるため、時間帯を分ける
 - 終了報告・エラー要約も `StatusLog` に一本化する（`--help` の使い方表示はログではなく引数応答のため `Console` のまま。Issue #43）
 - 終了コード: 0=成功 / 2=エラー（`nicorank_oldlog` と同じ規約）。`SnapController` の catch で例外時に `false` を返すよう修正したため、例外時も 2 になる（従来は成功扱いだった）
 - 依存しないもの: `nicorank.xml`・`DB/` フォルダは使わない（SnapShot 経路に参照なし）。成果物はカレント直下の `LogSnapshot_yyyyMMdd.db`、エラー時のみ `nicorankerr.log`。定期実行では出力先の `WorkingDirectory` を固定する運用が必要
