@@ -983,4 +983,26 @@
   - NAS実機検証（2026-12-04 20:33〜21:48 JST）: `/volume1/Temp/nicorank_SnapShot` を `nicorank_SnapShot_bak_20261204_203244` へ全量バックアップ後、`nicorankLib.dll` と `nicorank_SnapShot.Cli.dll` の2ファイルのみ配置（SHA256一致。deps/runtimeconfig/SQLiteネイティブは同一のため未変更）。`flock` で `snapshot.lock` を保持し、定期タスクとの二重実行を防止。`Snapshot version: last_modified=2026-12-04T06:46:21+09:00（更新済み）` を確認後、全期間を取得。終了コード0、`LogSnapshot_20261204.db` は419MB・9,068,832行・DBVersion 20261204/1.0.1.0・`integrity_check ok`・低再生1,035,764行。`nicorankerr.log` なし、429・無限ループなし。取得時間は約75分で、4並列＋重複取得の旧実装と同等以上だった。テスト用スクリプト・ログは `/volume1/Temp/nicorank_SnapShot_t057_test_20261204/` へ退避した
 - **残課題**: GitHubへのプッシュはユーザー指示待ち。NASの次回定期タスク（週1/月1）では新しい2 DLLが使われる。`ApiXML.db` 破損の再発時は別Issueでキャッシュ更新経路を調査する。タグ検索の件数二重取得（`CheckTagCountAsync` と `AnalyzeRank`）の解消は今回のスコープ外
 
+---
+
+## 2026-12-04 リリース v20261204_nicorank
+
+- **タグ**: `v20261204_nicorank`（main HEAD `7457826` を指す。`git rev-parse "v20261204_nicorank^{commit}"` で確認）
+- **GitHub Release**: https://github.com/n2daime/nicorank2019/releases/tag/v20261204_nicorank
+- **含まれる変更**: #57（Snapshot API v2の429対応と直列化）
+- **成果物**:
+  - `nicorank2019.zip`（16,085,354 bytes / sha256 `A966544B056E42E630310A3CDB40C31E9BE3D53565D2508FF80008BA4C1D2FC8`）
+  - `nicorank_SnapShot.zip`（16,429,243 bytes / sha256 `3D495F64684EC8163F1A1E5BD198AB46F42B9BC78F80CCB0E538FB57EFAF31DA`）
+  - `nicorank_oldlog.zip`（6,044,569 bytes / sha256 `6797C958C8932F33B5075B7BEF60A8256FC739C44010184DF72F0618F9A4CB67`。今回の変更なしだが配布物統一のため同梱）
+- **版数**: `nicorank2019.exe` = 2026.12.4.0（`version.json` の `2026.12.04` と対応）
+- **検証**:
+  - `dotnet test UnitTest/UnitTest.csproj` 458件 PASS（EXIT 0）、`dotnet build nicorank2019.sln -c Release` 成功（EXIT 0）
+  - `bin/Release/lib` に4 DLL + `lib/runtimes/win-{x64,x86,arm}/native/e_sqlite3.dll` の3件、`nicorank2019.exe.config` / `nicorank_SnapShot.exe.config` に `loadFromRemoteSources`、`bin/Release/nicorank.xml` と `依存ファイル/nicorank.xml` の SHA256 一致（`14A5D06F95706BCEDEF4CA6E50E9E3FB5EE65C20BF39BC1B92192BCBA57F3E95`）
+  - zip はホワイトリスト方式で作成し、DB・設定本体・pdb・Output等が含まれないことをエントリ一覧で確認。`nicorank.xml.org` のハッシュ一致、`nicorank2019.exe` の版数 `2026.12.4.0` を確認
+  - ユーザー実行確認: タグ検索278件成功、NAS実機で全期間取得（終了コード0・9,068,832行・integrity ok・約75分）
+- **version.json**: `tools/make-version.ps1` で生成（sha256 `a966544b056e42e630310a3cdb40c31e9be3d53565d2508ff80008ba4c1d2fc8`、size 16,085,354、url は添付asset）。生成物は `releases/v20261204/version.json`（控えは `C:\Users\maruo\AppData\Local\Temp\nicorank_version_v20261204\version.json`）。NAS の `https://2daime.myds.me/nicorank/update/version.json` への配置は人間が行う（release.md の運用）。配置後に自動更新の通知が有効になる
+- **同期**: `main` → `develop` を `--no-ff` でバックマージ（`22d8466`）。本エントリ追記により develop が1件先行（前回リリースと同様）。develop の push はユーザー指示待ち
+- **注意**: スナップショット取得は直列化のため時間がかかる。NAS本取得中は同一公開IPでタグ検索を同時実行しない。`ApiXML.db` 破損が再発した場合は別Issueで調査する
+- **残課題**: なし（`version.json` のNAS配置は人間作業）
+
 
