@@ -1000,9 +1000,9 @@
   - `bin/Release/lib` に4 DLL + `lib/runtimes/win-{x64,x86,arm}/native/e_sqlite3.dll` の3件、`nicorank2019.exe.config` / `nicorank_SnapShot.exe.config` に `loadFromRemoteSources`、`bin/Release/nicorank.xml` と `依存ファイル/nicorank.xml` の SHA256 一致（`14A5D06F95706BCEDEF4CA6E50E9E3FB5EE65C20BF39BC1B92192BCBA57F3E95`）
   - zip はホワイトリスト方式で作成し、DB・設定本体・pdb・Output等が含まれないことをエントリ一覧で確認。`nicorank.xml.org` のハッシュ一致、`nicorank2019.exe` の版数 `2026.12.4.0` を確認
   - ユーザー実行確認: タグ検索278件成功、NAS実機で全期間取得（終了コード0・9,068,832行・integrity ok・約75分）
-- **version.json**: `tools/make-version.ps1` で生成（sha256 `a966544b056e42e630310a3cdb40c31e9be3d53565d2508ff80008ba4c1d2fc8`、size 16,085,354、url は添付asset）。生成物は `releases/v20261204/version.json`（控えは `C:\Users\maruo\AppData\Local\Temp\nicorank_version_v20261204\version.json`）。NAS の `https://2daime.myds.me/nicorank/update/version.json` への配置は人間が行う（release.md の運用）。配置後に自動更新の通知が有効になる
+- **version.json**: `tools/make-version.ps1` で生成（sha256 `a966544b056e42e630310a3cdb40c31e9be3d53565d2508ff80008ba4c1d2fc8`、size 16,085,354、url は添付asset）。生成物は `releases/v20261204/version.json`。NAS の `https://2daime.myds.me/nicorank/update/version.json` へ 2026-12-04 に配置済み。HTTP 200・ローカル生成物と SHA256 一致（`0FC43997BC5DE40727B74504B38E2A7B4803C8FCC7AF8021E5D0A7A9897BF58B`）、asset URL は最終 200・Content-Length 16,085,354 を確認。自動更新の通知が有効になった
 - **同期**: `main` → `develop` を `--no-ff` でバックマージ（`22d8466`）。本エントリ追記により develop が1件先行（前回リリースと同様）。develop の push はユーザー指示待ち
 - **注意**: スナップショット取得は直列化のため時間がかかる。NAS本取得中は同一公開IPでタグ検索を同時実行しない。`ApiXML.db` 破損が再発した場合は別Issueで調査する
-- **残課題**: なし（`version.json` のNAS配置は人間作業）
+- **残課題**: なし（`version.json` のNAS配置・公開確認済み）
 
 
