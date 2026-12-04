@@ -428,7 +428,7 @@
 - `SnapShotRequest`（型付きリクエスト）で URL 生成。キーは公式のブラケット記法のまま、値は `EscapeDataString` でエンコード。必須の `_context`（`WeeklyNicoranProgram`）を送信
 - 1000再生以上フィルタ（直近1年以外）。5万件を超える期間は 1日ずつ狭めて再取得
 - 100件ページングを **直列**で取得（offset昇順・重複なし）。`":null"` は `":0"` に置換してからデシリアライズ（カウンタが `long` 直結のため置換が必須。回帰テストで担保。Issue #19 で検証済み）
-- HTTP 429 は `Retry-After` を優先し、無ければ5秒起点の指数バックオフ（上限60秒）で最大5回再試行する。HTTP 200 + `meta.status=429` / `errorCode=TOO_MANY_REQUESTS` も本文層で同じポリシーの有界リトライを行う（Issue #57）
+- HTTP 429 は `Retry-After` を優先し、無ければ5秒起点の指数バックオフ（上限60秒）で最大5回試行する（429検知後、再試行を含めて合計5回）。HTTP 200 + `meta.status=429` も本文層で同じポリシーの有界リトライを行う。`errorCode=TOO_MANY_REQUESTS` はログでの特定用で、リトライ判定は `meta.status` 非200で行う（Issue #57）
 - ページ取得の最終失敗は `AnalyzeRank` から `false` を返して `SnapController` が中断する（CLIは終了コード2）。部分DBは削除せず残すが、不完全であることをログに明記して再実行を促す。無限ループや無言のデータ欠落は行わない
 
 ### スナップショット API の更新チェック（Issue #38）

@@ -118,7 +118,7 @@ namespace nicorankLib.Analyze.Input
             {
                 if (!DownloadText(url, out string jsonText, out lastStatus))
                 {
-                    StatusLog.WriteLine($"タグ検索の件数取得に失敗しました（通信Status={lastStatus}）");
+                    StatusLog.WriteLine($"タグ検索の件数取得に失敗しました（通信Status={lastStatus}）{GetTooManyRequestsNote(lastStatus, null)}");
                     return false;
                 }
 
@@ -143,7 +143,7 @@ namespace nicorankLib.Analyze.Input
                     SleepBeforeRetry(InternetUtil.GetTooManyRequestsDelay(retry));
                 }
             }
-            StatusLog.WriteLine($"タグ検索の件数取得に失敗しました（通信Status={lastStatus} metaStatus={info?.Meta?.Status} errorCode={info?.Meta?.ErrorCode}）");
+            StatusLog.WriteLine($"タグ検索の件数取得に失敗しました（通信Status={lastStatus} metaStatus={info?.Meta?.Status} errorCode={info?.Meta?.ErrorCode}）{GetTooManyRequestsNote(lastStatus, info)}");
             return false;
         }
 
@@ -199,7 +199,7 @@ namespace nicorankLib.Analyze.Input
             {
                 if (!DownloadText(url, out string jsonText, out lastStatus))
                 {
-                    ErrLog.GetInstance().Write(new Exception($"タグ検索のページ取得に失敗しました offset={offset} 通信Status={lastStatus}"));
+                    ErrLog.GetInstance().Write(new Exception($"タグ検索のページ取得に失敗しました offset={offset} 通信Status={lastStatus}{GetTooManyRequestsNote(lastStatus, null)}"));
                     return false;
                 }
 
@@ -219,8 +219,23 @@ namespace nicorankLib.Analyze.Input
                     SleepBeforeRetry(InternetUtil.GetTooManyRequestsDelay(retry));
                 }
             }
-            ErrLog.GetInstance().Write(new Exception($"タグ検索のページ取得で Status=200 が返りませんでした offset={offset} 通信Status={lastStatus} metaStatus={info?.Meta?.Status} errorCode={info?.Meta?.ErrorCode}"));
+            ErrLog.GetInstance().Write(new Exception($"タグ検索のページ取得で Status=200 が返りませんでした offset={offset} 通信Status={lastStatus} metaStatus={info?.Meta?.Status} errorCode={info?.Meta?.ErrorCode}{GetTooManyRequestsNote(lastStatus, info)}"));
             return false;
+        }
+
+        /// <summary>
+        /// 429（HTTP/本文）のときだけ、運用者が原因を即断できる注記を返す。
+        /// リトライ可否の判定は meta.status 非200で行い、errorCode はこの注記の補助に使う（Issue #57）。
+        /// </summary>
+        private static string GetTooManyRequestsNote(TxtDownloadStatus status, SnapShotJson info)
+        {
+            if (status == TxtDownloadStatus.TooManyRequests
+                || info?.Meta?.Status == 429
+                || info?.Meta?.ErrorCode == "TOO_MANY_REQUESTS")
+            {
+                return $"（{InternetUtil.TooManyRequestsDescription}）";
+            }
+            return "";
         }
 
         /// <summary>

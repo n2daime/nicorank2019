@@ -113,6 +113,18 @@ namespace UnitTest.nicorankLib.SnapShot
         }
 
         [TestMethod]
+        public void AnalyzeRank_TotalZero_ReturnsTrueWithoutPageRequests()
+        {
+            var analyzer = CreateAnalyzer(0);
+
+            bool ok = Analyze(analyzer, out List<SnapShotJson> dataList);
+
+            Assert.IsTrue(ok);
+            Assert.AreEqual(0, analyzer.RequestedOffsets.Count);
+            Assert.AreEqual(0, dataList.Count);
+        }
+
+        [TestMethod]
         public void AnalyzeRank_Total1000_DoesNotRequestOffsetAtOrBeyondTotal()
         {
             long[] expected = Enumerable.Range(0, 10).Select(i => i * 100L).ToArray();
@@ -150,6 +162,7 @@ namespace UnitTest.nicorankLib.SnapShot
 
             Assert.IsTrue(ok);
             Assert.AreEqual(1, analyzer.RetryDelays.Count);
+            Assert.AreEqual(TimeSpan.FromSeconds(5), analyzer.RetryDelays[0]);
             Assert.AreEqual(3, dataList.Count);
         }
 
@@ -163,8 +176,10 @@ namespace UnitTest.nicorankLib.SnapShot
             bool ok = Analyze(analyzer, out _);
 
             Assert.IsFalse(ok);
-            // 3回試行して2回待機する（無限ループしない）
+            // 3回試行して2回待機する（無限ループしない）。待機値は共有ポリシーの5秒→10秒
             Assert.AreEqual(2, analyzer.RetryDelays.Count);
+            Assert.AreEqual(TimeSpan.FromSeconds(5), analyzer.RetryDelays[0]);
+            Assert.AreEqual(TimeSpan.FromSeconds(10), analyzer.RetryDelays[1]);
             CollectionAssert.AreEqual(new long[] { 0, 100, 100, 100 }, analyzer.RequestedOffsets);
         }
     }

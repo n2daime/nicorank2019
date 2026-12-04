@@ -315,8 +315,8 @@
 - **対策（実装済み）**:
   - ページ取得を offset 昇順の直列ループに変更し、`TaskOffset` / `Parallel.ForEach` / `lock` を削除した
   - 重複の原因だった境界条件をなくし、`offset < totalCount` の単純ループにした
-  - `TxtDownloadStatus.TooManyRequests` を追加し、HTTP 429 は `Retry-After` 優先・5秒起点の指数バックオフ（上限60秒）で最大5回試行する。HTTP 200 + `meta.status=429` / `errorCode=TOO_MANY_REQUESTS` は本文層で同じポリシーにより有界リトライする
+  - `TxtDownloadStatus.TooManyRequests` を追加し、HTTP 429 は `Retry-After` 優先・5秒起点の指数バックオフ（上限60秒）で最大5回試行する。HTTP 200 + `meta.status=429` は本文層で同じポリシーにより有界リトライする。`errorCode=TOO_MANY_REQUESTS` はログ・429注記の特定用で、リトライ判定は `meta.status` 非200で行う
   - 通信エラーは `InternetUtil` に任せ、呼び出し側で掛け算にしない。本文エラーは3回程度で打ち切り、最終失敗は `AnalyzeRank` から `false` を返して `SnapController` が中断する。部分DBは残すが「不完全」とログに明記する
-  - 直列化で長時間化するため、5000ページごとに進捗を `StatusLog` へ出す
+  - 直列化で長時間化するため、100ページごとに進捗を `StatusLog` へ出す（1回の取得は5万件＝500ページ上限のため、5000ページでは一度も出力されない）
 - **運用上の注意**: NASの本取得とWindows PCのタグ検索は別プロセス・別マシンだが、同じ公開IPを使うため429になり得る。コード側の直列化では防げないので、本取得中はタグ検索を同時実行しない（時間帯を分ける）
 - **教訓**: 外部APIの利用制限は、HTTP層のリトライだけでなく、呼び出し側の並列度・リトライ回数・失敗伝播まで含めて設計する。取得系の `bool` を返すメソッドは呼び出し元が必ず見る。並列取得の境界条件は「最後のページを1回だけ取得するか」をテストで縛る

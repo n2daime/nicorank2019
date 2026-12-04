@@ -54,6 +54,8 @@ namespace nicorankLib.Util
         /// HTTP 429（同時リクエスト数超過）の最大試行回数。
         /// 通常の通信エラーは最大20回リトライするが、429は待機時間が長く、
         /// 永続的な429で取得全体を長時間止めないよう、より小さい上限にする（Issue #57）。
+        /// 本番の既定 maxAttempts=20 ではこの5回が先に効く。maxAttempts が5未満の場合は
+        /// そちらが先に効く（テストで待ち時間を短縮するため）。
         /// </summary>
         public const int TooManyRequestsMaxAttempts = 5;
         /// <summary>HTTP 429の初回待機秒数。Retry-Afterが無い場合の指数バックオフの起点。</summary>
@@ -62,6 +64,11 @@ namespace nicorankLib.Util
         /// HTTP 429の待機上限秒数。Retry-Afterが巨大でも運用を止めないため60秒で丸める。
         /// </summary>
         public const int TooManyRequestsMaxDelaySeconds = 60;
+        /// <summary>
+        /// 429時の運用向け説明。ログに status の列挙名（TooManyRequests）だけを出しても
+        /// 「通信断」と区別しにくいため、呼び出し側が原因を明示する注記に使う（Issue #57）。
+        /// </summary>
+        public const string TooManyRequestsDescription = "HTTP 429: 同一IPからの同時リクエスト数超過。時間を空けて再実行してください";
 
 
         /// <summary>

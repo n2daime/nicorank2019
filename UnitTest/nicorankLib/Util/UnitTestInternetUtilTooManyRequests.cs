@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -97,6 +98,36 @@ namespace UnitTest.nicorankLib.Util
                 Assert.AreEqual("ok", text);
                 Assert.AreEqual(TxtDownloadStatus.Success, status);
                 // 1回目429 → 2回目200 の2接続で成功すること
+                Assert.AreEqual(2, connectionCount());
+            }
+            finally
+            {
+                listener.Stop();
+            }
+        }
+
+        [TestMethod]
+        public void TxtDownLoad_429WithHttpDateRetryAfter_RetriesAndReturnsSuccess()
+        {
+            string retryAfter = DateTimeOffset.UtcNow.AddSeconds(1).ToString("R", CultureInfo.InvariantCulture);
+            string tooManyRequestsWithDate =
+                "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\n" +
+                "Retry-After: " + retryAfter + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            var listener = StartServer(
+                index => index == 0 ? tooManyRequestsWithDate : OkResponse,
+                out int port,
+                out Func<int> connectionCount);
+            try
+            {
+                bool ok = InternetUtil.TxtDownLoad(
+                    $"http://127.0.0.1:{port}/search",
+                    out string text,
+                    out TxtDownloadStatus status,
+                    maxAttempts: 2);
+
+                Assert.IsTrue(ok);
+                Assert.AreEqual("ok", text);
+                Assert.AreEqual(TxtDownloadStatus.Success, status);
                 Assert.AreEqual(2, connectionCount());
             }
             finally

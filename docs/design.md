@@ -293,11 +293,11 @@
 
 - **並列をやめて直列ループにする**: 公式ガイドの「並列にせず」に従う。`Parallel.ForEach` / `TaskOffset` / `lock` を削除し、offset昇順の単純ループにする。プロセス内の `SemaphoreSlim` は入れない。根本原因はNASとPCなど別プロセス・別マシン間の同時実行であり、プロセス内排他では解決しないため。再発防止はコメントとナレッジで行う。
 - **重複ページ取得は直列化と同時に解消する**: `TaskOffset` を廃止し、`for (offset = 0; offset < totalCount; offset += 100)` にすることで、境界の二重取得と `offset == totalCount` の空ページ取得がなくなる。直列化による速度低下を、リクエスト数半減で一部相殺する狙いもある。
-- **429はHTTP層と本文層の2層で拾う**: HTTP 429は `InternetUtil` の `ProtocolError` で検知し、`TxtDownloadStatus.TooManyRequests` を返す。HTTP 200 + `meta.status=429` / `errorCode=TOO_MANY_REQUESTS` はJSONをパースする呼び出し側で検知する。ニコ動APIは503で「HTTP例外」と「HTTP 200＋本文status」の両方の形があるため（pitfalls #28）、429も同様に両方を見る。`SnapShotJson.MetaJson` に `errorCode` / `errorMessage` を追加する。
+- **429はHTTP層と本文層の2層で拾う**: HTTP 429は `InternetUtil` の `ProtocolError` で検知し、`TxtDownloadStatus.TooManyRequests` を返す。HTTP 200 + `meta.status=429` はJSONをパースする呼び出し側で検知する。ニコ動APIは503で「HTTP例外」と「HTTP 200＋本文status」の両方の形があるため（pitfalls #28）、429も同様に両方を見る。`SnapShotJson.MetaJson` に `errorCode` / `errorMessage` を追加する。リトライ判定は `meta.status` 非200で行い、`errorCode` はログ・429注記の特定用である（errorCode単独では判定しない）。
 - **429の待機は Retry-After 優先・5秒起点の指数バックオフ・上限60秒**: `Retry-After` は秒数とHTTP-dateの両方を受け付け、60秒でキャップする。HTTP層も本文層も `InternetUtil.GetTooManyRequestsDelay` の同じ値を使い、方針の乖離を防ぐ。429のHTTP試行は5回で打ち切り、永続429で取得全体を長時間止めない。
 - **リトライの掛け算をやめる**: 通信エラーは `InternetUtil` が最大20回再試行済みのため、呼び出し側では重ねない。呼び出し側は本文 `meta.status` 非200（429/503等）だけを3回程度の有界リトライにする。`SnapShotAnalyze` の `while(true)` を廃止し、ページ最終失敗は `AnalyzeRank` から `false` を返して `SnapController` が中断する。CLIは終了コード2になり、無言のデータ欠落を防ぐ。
 - **部分DBは残す**: 次回実行時に `InitilizeDB` が同日DBを削除して作り直すため、中断時の物理削除は不要。失敗時に「DBは不完全（要再実行）」とログに明記し、成功と誤認させないことを優先する。
-- **進捗をページ単位で出す**: 直列化で長時間化するため、5000ページごとに `StatusLog` へ進捗を出す。期間ごとの1行だけでは停止して見えるため。
+- **進捗をページ単位で出す**: 直列化で長時間化するため、100ページごとに `StatusLog` へ進捗を出す。1回の取得は5万件（500ページ）上限なので、5000ページでは一度も出力されない。期間ごとの1行だけでは停止して見えるため。
 - **タグ検索の件数二重取得は今回のスコープ外**: `CheckTagCountAsync` と `AnalyzeRank` がそれぞれ件数を取得する既存の重複は残す。429対策の主眼は並列解消とリトライ上限であり、件数受け渡しは別の最適化として切り分ける。
 
 ---

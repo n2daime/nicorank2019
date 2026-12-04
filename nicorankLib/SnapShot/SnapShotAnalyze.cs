@@ -22,9 +22,10 @@ namespace nicorankLib.SnapShot
 
         /// <summary>
         /// 進捗ログの間隔（ページ数）。直列化で取得時間が長くなるため、
-        /// 期間ごとの1行だけだと停止して見える。5000ページ（約50万件）ごとに出す。
+        /// 期間ごとの1行だけだと停止して見える。1回のAnalyzeRankは5万件（500ページ）上限なので、
+        /// 100ページ（約1万件）ごとに出す。
         /// </summary>
-        private const int ProgressLogPageInterval = 5000;
+        private const int ProgressLogPageInterval = 100;
 
         private DateTime startDate;
         private DateTime endDate;
@@ -128,7 +129,7 @@ namespace nicorankLib.SnapShot
             {
                 if (!DownloadText(url, out string text, out lastStatus))
                 {
-                    ErrLog.GetInstance().Write($"スナップショット件数取得のダウンロードに失敗しました（期間={startDate:yyyy/MM/dd}～{endDate:yyyy/MM/dd} 1000再生制限あり={flgLimit1000} status={lastStatus}）。");
+                    ErrLog.GetInstance().Write($"スナップショット件数取得のダウンロードに失敗しました（期間={startDate:yyyy/MM/dd}～{endDate:yyyy/MM/dd} 1000再生制限あり={flgLimit1000} status={lastStatus}）{GetTooManyRequestsNote(lastStatus, null)}。");
                     return false;
                 }
 
@@ -151,7 +152,7 @@ namespace nicorankLib.SnapShot
 
             string lastMetaStatus = info?.Meta?.Status.ToString() ?? "不明";
             string lastErrorCode = info?.Meta?.ErrorCode ?? "不明";
-            ErrLog.GetInstance().Write($"スナップショット件数取得で Status=200 が返りませんでした（期間={startDate:yyyy/MM/dd}～{endDate:yyyy/MM/dd} 1000再生制限あり={flgLimit1000} 最終Status={lastMetaStatus} errorCode={lastErrorCode} 通信Status={lastStatus}）。");
+            ErrLog.GetInstance().Write($"スナップショット件数取得で Status=200 が返りませんでした（期間={startDate:yyyy/MM/dd}～{endDate:yyyy/MM/dd} 1000再生制限あり={flgLimit1000} 最終Status={lastMetaStatus} errorCode={lastErrorCode} 通信Status={lastStatus}）{GetTooManyRequestsNote(lastStatus, info)}。");
             return false;
         }
 
@@ -168,7 +169,7 @@ namespace nicorankLib.SnapShot
             {
                 if (!DownloadText(url, out string text, out lastStatus))
                 {
-                    ErrLog.GetInstance().Write($"スナップショットページ取得のダウンロードに失敗しました（期間={startDate:yyyy/MM/dd}～{endDate:yyyy/MM/dd} offset={offset} 1000再生制限あり={flgLimit1000} status={lastStatus}）。");
+                    ErrLog.GetInstance().Write($"スナップショットページ取得のダウンロードに失敗しました（期間={startDate:yyyy/MM/dd}～{endDate:yyyy/MM/dd} offset={offset} 1000再生制限あり={flgLimit1000} status={lastStatus}）{GetTooManyRequestsNote(lastStatus, null)}。");
                     return false;
                 }
 
@@ -193,8 +194,24 @@ namespace nicorankLib.SnapShot
 
             string lastMetaStatus = page?.Meta?.Status.ToString() ?? "不明";
             string lastErrorCode = page?.Meta?.ErrorCode ?? "不明";
-            ErrLog.GetInstance().Write($"スナップショットページ取得で Status=200 が返りませんでした（期間={startDate:yyyy/MM/dd}～{endDate:yyyy/MM/dd} offset={offset} 1000再生制限あり={flgLimit1000} 最終Status={lastMetaStatus} errorCode={lastErrorCode} 通信Status={lastStatus}）。");
+            ErrLog.GetInstance().Write($"スナップショットページ取得で Status=200 が返りませんでした（期間={startDate:yyyy/MM/dd}～{endDate:yyyy/MM/dd} offset={offset} 1000再生制限あり={flgLimit1000} 最終Status={lastMetaStatus} errorCode={lastErrorCode} 通信Status={lastStatus}）{GetTooManyRequestsNote(lastStatus, page)}。");
             return false;
+        }
+
+        /// <summary>
+        /// 429（HTTP/本文）のときだけ、運用者が原因を即断できる注記を返す。
+        /// status の列挙名だけでは「通信断」と区別しにくいため（Issue #57）。
+        /// リトライ可否の判定は meta.status 非200で行い、errorCode はこの注記の補助に使う。
+        /// </summary>
+        private static string GetTooManyRequestsNote(TxtDownloadStatus status, SnapShotJson info)
+        {
+            if (status == TxtDownloadStatus.TooManyRequests
+                || info?.Meta?.Status == 429
+                || info?.Meta?.ErrorCode == "TOO_MANY_REQUESTS")
+            {
+                return $"（{InternetUtil.TooManyRequestsDescription}）";
+            }
+            return "";
         }
 
         private static bool TryParse(string text, out SnapShotJson info)
