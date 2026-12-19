@@ -1006,3 +1006,12 @@
 - **残課題**: なし（`version.json` のNAS配置・公開確認済み）
 
 
+
+---
+
+## 2026-12-19 中間集計の次日行を nvapi 直接取得で先取りする（#58）
+
+- **Issue／ブランチ**: #58 / feature/t058-tyukan-nvapi-direct-daily（develop へ --no-ff マージ済み）
+- **背景**: 中間集計は NAS の oldlog が定期取得した JSON を外部サーバーから取るため、当日分の鮮度が上がらなかった。末尾の実日（例: 12/19）の次日（例: 12/20）を nvapi（term=24h）から直接取得し、実日 2:00 時点の LogOfficial との差分で「当日 2:00 → 実行時点」の窓を先取りする。集計直後に次日行を削除する。
+- **検証**: Temp プローブで cookie なしでも全カテゴリ（201 カテゴリ・45,137 ID・約24 秒・失敗 0 件）を取得可、cookie ありで r18（17 ジャンル）まで取得可を実測した。ユーザー実行確認: r18 案内なし・進捗表示あり・47,282 件・集計成功。
+- **実装ノウハウ**: net48 の HttpClientHandler（UseCookies=true 既定）は手動 Cookie ヘッダーを CookieContainer 内容で上書きするため、CookieContainer 方式で送る（pitfalls 項目31）。cookie.txt 不在は正常系なので File.Exists を先に確認し、TextUtil.ReadText の ErrLog 汚染を避ける。先取り行の残存修復は「当日は常に再取得・過去日は使い回し」で行う。
