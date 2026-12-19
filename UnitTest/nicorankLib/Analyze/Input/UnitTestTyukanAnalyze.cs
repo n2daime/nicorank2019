@@ -162,41 +162,12 @@ namespace UnitTest.nicorankLib.Analyze.Input
 
         private static void CreateDailylogDb()
         {
+            // 本番の Dailylog は BaselineDownloader.EnsureDailylogTable が作る列構成に合わせる
+            // （本番コードに CREATE 経路があるのはベースライン復元時のみのため、テストは既存の
+            // TestDbHelper.CreateDailylogTable を共有する）。主キーは本番コードの CREATE にない。
             using (var db = CreateDb("Dailylog.db"))
-            using (var cmd = db.Connection.CreateCommand())
             {
-                cmd.CommandText = @"
-CREATE TABLE Dailylog (
-    集計日 INTEGER,
-    ID TEXT,
-    タイトル TEXT,
-    投稿日 INTEGER,
-    再生時間 TEXT,
-    総合順位 INTEGER,
-    ポイント数 INTEGER,
-    カテゴリランク INTEGER,
-    カテゴリ TEXT,
-    人気のタグ TEXT,
-    再生ランク INTEGER,
-    再生数 INTEGER,
-    再生補正 NUMERIC,
-    再生ポイント INTEGER,
-    コメントランク INTEGER,
-    コメント数 INTEGER,
-    コメント補正 NUMERIC,
-    コメントポイント INTEGER,
-    マイリストランク INTEGER,
-    マイリスト数 INTEGER,
-    マイリスト補正 NUMERIC,
-    マイリストポイント INTEGER,
-    イメージパス TEXT,
-    いいねランク INTEGER DEFAULT 0,
-    いいね数 INTEGER DEFAULT 0,
-    いいね補正 INTEGER DEFAULT 1,
-    いいねポイント INTEGER DEFAULT 0,
-    PRIMARY KEY(集計日, ID)
-)";
-                cmd.ExecuteNonQuery();
+                TestDbHelper.CreateDailylogTable(db);
             }
         }
 

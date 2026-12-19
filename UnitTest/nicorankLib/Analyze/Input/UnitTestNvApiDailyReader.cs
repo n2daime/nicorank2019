@@ -346,7 +346,9 @@ namespace UnitTest.nicorankLib.Analyze.Input
                 bool ok = reader.AnalyzeRank(out var rankings);
 
                 Assert.IsTrue(ok);
-                Assert.AreEqual(1, writer.Lines.Count(l => l.Contains("cookie.txt を読み込めませんでした")));
+                // 読込失敗（権限・文字コード等）と区別できるよう、不正値は専用の文言で 1 回だけ案内する
+                Assert.AreEqual(1, writer.Lines.Count(l => l.Contains("cookie.txt の内容が不正です")));
+                Assert.AreEqual(0, writer.Lines.Count(l => l.Contains("cookie.txt を読み込めませんでした")));
             }
             finally
             {
@@ -372,6 +374,7 @@ namespace UnitTest.nicorankLib.Analyze.Input
 
                 Assert.IsTrue(ok);
                 Assert.AreEqual(0, writer.Lines.Count(l => l.Contains("cookie.txt を読み込めませんでした")));
+                Assert.AreEqual(0, writer.Lines.Count(l => l.Contains("cookie.txt の内容が不正です")));
                 Assert.AreEqual(0, writer.Lines.Count(l => l.Contains("cookie.txt が見つかりません")));
             }
             finally

@@ -577,7 +577,8 @@ namespace nicorankLib.Analyze.Json
                     // cookie.txt の内容が不正（2 行・予約文字等）の場合、ここで 1 回だけ検証して
                     // cookie なしに確定する。取得のたびに検証すると並列スレッドから _cookie を
                     // 書き換えることになり、同じ案内が複数回出る恐れがあるため。
-                    StatusLog.WriteLine("cookie.txt を読み込めませんでした（r18 は取得しません）");
+                    // 読込失敗（権限・文字コード等）と区別できるよう、不正値は別の文言にする。
+                    StatusLog.WriteLine("cookie.txt の内容が不正です（user_session の値 1 行にしてください）（r18 は取得しません）");
                     _cookie = string.Empty;
                 }
 
