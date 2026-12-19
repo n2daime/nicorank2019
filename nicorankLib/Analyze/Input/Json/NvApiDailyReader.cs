@@ -335,8 +335,10 @@ namespace nicorankLib.Analyze.Json
                 container.Add(new System.Net.Cookie("user_session", cookie) { Domain = ".nicovideo.jp", Path = "/" });
                 return true;
             }
-            catch (System.Net.CookieException)
+            catch (System.Net.CookieException ex)
             {
+                // 例外の詳細は ErrLog に残す（StatusLog の案内は原因区分だけ伝えるため）
+                ErrLog.GetInstance().Write(ex);
                 return false;
             }
         }
