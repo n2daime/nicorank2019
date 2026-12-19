@@ -57,8 +57,7 @@ AnalyzeRank():
 | `JsonReaderDaily` / `Weekly` / `Monthly` / `Total` | 種別ごと。Weekly は直近の月曜まで遡る、Monthly は直近の1日まで |
 | `SPAnalyze` | SP 用。動画 ID リスト（改行区切り）を読み込み Ranking リスト化。仮集計では `IEnumerable<string>` を受け取る ctor でID列を直接 Ranking 化する（Issue #54） |
 | `TagRankAnalyze` | タグ検索用。snapshot v2 ライブ検索でID列を生成（件数→5万判定→100件×直列→重複除去・ID順）。`LiveCounters`（ID→4数値）も保持しv2最新値モードの材料にする。差分は後段の SabunReader / TotalReader が行う |
-| `TyukanAnalyze` | 中間集計。`Dailylog.db` を使用。対象日リスト（メンテ日除外）を日別に `JsonReaderDaily` で集計し Dailylog に INSERT → 期間合計で中間ランキング生成。末尾の実日の次日を `NvApiDailyReader` で先取りし、集計直後に削除する（Issue #58） |
-| `NvApiDailyReader` | 末尾実日の次日を先取りする nvapi 直接取得（`term=24h`）。ジャンル/定番/トレンドタグを並列 5・各カテゴリ最大 20 ページ取得し、`JsonReaderBase` と等価に `Ranking` 化する。`cookie.txt` があれば `user_session` 付与、なければ cookie なし（r18 は欠け、`StatusLog` に出す）。1 カテゴリでも失敗したら全体 false（呼び出し側は次日行を諦めて実日分で集計）。`FetchJson` はテスト差し替え用の virtual |
+| `TyukanAnalyze` | 中間集計。`Dailylog.db` を使用。対象日リスト（メンテ日除外）を日別に `JsonReaderDaily` + `SabunReader` で集計し Dailylog に INSERT → 期間合計で中間ランキング生成 |
 
 ## Analyze/Official
 

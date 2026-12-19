@@ -92,77 +92,15 @@ namespace nicorankLib.Analyze.Input
                 StatusLog.WriteLine("");
             }
 
-            // 先取り: 末尾の実日（例: 12/19）の 2:00 時点以降（実行時点まで）の窓を、
-            // 翌日（例: 12/20）として nvapi から直接取得して Dailylog に登録し、calcTyukanRank
-            // で合算する。12/20 行は「次の日のデータを先取りしたもの」なので、集計が終わったら
-            // すぐ削除する（翌日の実データで上書きされるべきもの）。直接取得が失敗したら
-            // 12/20 行は諦めて、実日までの（2:00 時点の）中間集計で続行する（Issue #58）。
-            DateTime pseudoDate = this.targetDateList.Last().AddDays(1).Date;
-            bool pseudoInserted = false;
-            try
+            StatusLog.WriteLine("\n中間ランキングを集計しています...");
+            if (!calcTyukanRank(out rakingList))
             {
-                if (calcDailyRank(pseudoDate, new NvApiDailyReader(pseudoDate), isPseudo: true))
-                {
-                    pseudoInserted = true;
-                }
-                else
-                {
-                    StatusLog.WriteLine("先取り分の直接取得に失敗したため、実日分のみで中間集計します");
-                }
+                StatusLog.WriteLine("\n中間ランキング集計に失敗しました");
+                return false;
+            }
 
-                StatusLog.WriteLine("\n中間ランキングを集計しています...");
-                if (!calcTyukanRank(out rakingList, pseudoInserted ? (DateTime?)pseudoDate : null))
-                {
-                    StatusLog.WriteLine("\n中間ランキング集計に失敗しました");
-                    return false;
-                }
-            }
-            finally
-            {
-                // 先取り行は calcTyukanRank で使った時点で用が終わるため、成功・失敗どちらでも残さない
-                if (pseudoInserted)
-                {
-                    DeleteDailylogRows(pseudoDate);
-                }
-            }
 
             return true;
-        }
-
-        /// <summary>
-        /// 先取り行（翌日として登録した行）を Dailylog から削除する。
-        /// </summary>
-        protected void DeleteDailylogRows(DateTime targetDate)
-        {
-            bool ownsDbCtrl = _dbCtrlOverride == null;
-            ISQLiteCtrl dbCtrl = _dbCtrlOverride ?? new SQLiteCtrl();
-            try
-            {
-                if (!dbCtrl.Open(DATASOURCE))
-                {
-                    StatusLog.WriteLine("先取り行の削除に失敗しました（Dailylog.db を開けませんでした。残存時は翌日の実日集計で再取得して修復されます）");
-                    return;
-                }
-                using (var aCmd = dbCtrl.Connection.CreateCommand())
-                {
-                    aCmd.CommandText = "DELETE FROM Dailylog WHERE 集計日 = @集計日";
-                    aCmd.Parameters.Clear();
-                    aCmd.Parameters.AddWithValue("@集計日", DateConvert.Time2String(targetDate, false));
-                    aCmd.ExecuteNonQuery();
-                }
-            }
-            catch (Exception ex)
-            {
-                ErrLog.GetInstance().Write(ex);
-                StatusLog.WriteLine("先取り行の削除に失敗しました（残存時は翌日の実日集計で再取得して修復されます）");
-            }
-            finally
-            {
-                if (ownsDbCtrl)
-                {
-                    dbCtrl.Dispose();
-                }
-            }
         }
 
         /// <summary>
@@ -171,7 +109,7 @@ namespace nicorankLib.Analyze.Input
         /// <param name="targetDate"></param>
         /// <param name="rakingDailyList"></param>
         /// <returns></returns>
-        protected bool calcTyukanRank(out List<Ranking> rakingList, DateTime? endDateOverride = null)
+        protected bool calcTyukanRank(out List<Ranking> rakingList)
         {
             rakingList = new List<Ranking>();
             try
@@ -200,8 +138,7 @@ namespace nicorankLib.Analyze.Input
                         aCmd.Parameters.Clear();
 
                         DateTime startDate = this.targetDateList.First();
-                        // 先取り行を合算するときは末尾を先取り日（翌日）に広げる
-                        DateTime endDate = endDateOverride ?? this.targetDateList.Last();
+                        DateTime endDate = this.targetDateList.Last();
 
                         aCmd.Parameters.AddWithValue("@集計開始日", DateConvert.Time2String(startDate, false));
                         aCmd.Parameters.AddWithValue("@集計終了日", DateConvert.Time2String(endDate, false));
@@ -251,7 +188,7 @@ namespace nicorankLib.Analyze.Input
         /// <param name="targetDate"></param>
         /// <param name="rakingDailyList"></param>
         /// <returns></returns>
-        protected bool calcDailyRank(DateTime targetDate, InputBase input = null, bool isPseudo = false)
+        protected bool calcDailyRank(DateTime targetDate)
         {
             // 注入された接続は呼び出し側の所有物のため破棄しない。自前生成分のみ破棄する
             // （二重usingの外側をtry/finally化。内側のrankOfficialは自前生成のためusingのまま）
@@ -282,19 +219,13 @@ namespace nicorankLib.Analyze.Input
                         aCmd.Parameters.Clear();
                         aCmd.Parameters.AddWithValue("@集計日", DateConvert.Time2String(targetDate, false));
 
-                        //実行結果の取得。過去日は既に登録済みなら使い回し、当日は常に再取得する。
-                        //先取り行が残存した翌日の実日（当日）は、使い回すと実データが欠けたまま
-                        //固定されるため、必ず JsonReaderDaily で取り直して置き換える（Issue #58）。
-                        //先取り行（isPseudo）も既存チェックをせず常に登録する（集計後に削除するため残存は想定外）。
-                        if (!isPseudo && targetDate.Date < DateTime.Today.Date)
+                        //実行結果の取得
+                        using (var reader = aCmd.ExecuteReader())
                         {
-                            using (var reader = aCmd.ExecuteReader())
+                            if (reader.Read())
                             {
-                                if (reader.Read())
-                                {
-                                    //すでに集計済
-                                    return true;
-                                }
+                                //すでに集計済
+                                return true;
                             }
                         }
 
@@ -307,17 +238,16 @@ namespace nicorankLib.Analyze.Input
                         }//差分対象がメンテナンス日であればさらに一日さかのぼる 
                         while (rankOfficial.CheckMaintananceDay(BaseDay));
 
+                        var options = new List<BasicOptionBase>()
+                        {
+                            new SabunReader(BaseDay) 
+                        };
+
                         // 日次集計の使い捨てパイプライン。using で破棄する。
                         // なぜここでも閉じるか: 中身は現状資源を持たない SabunReader だけだが、
                         // 日別ループで繰り返し生成されるため、将来資源持ちが混ざっても積み上がらないようにするため。
-                        // 実日は従来の JsonReaderDaily、先取り行は NvApiDailyReader を使う。
-                        // SabunReader の基準日は targetDate の前日（メンテ日はさかのぼる）で、
-                        // 先取り行では「当日（2:00 時点の LogOfficial）」から差分を取るため
-                        // 実行時点までの窓になる（Issue #58）。
                         List<Ranking> rakingDailyList;
-                        using (var dailyInput = new RankingAnalyze(
-                            input ?? new JsonReaderDaily(targetDate),
-                            new List<BasicOptionBase> { new SabunReader(BaseDay) }))
+                        using (var dailyInput = new RankingAnalyze(new JsonReaderDaily(targetDate), options))
                         {
                             if (!dailyInput.AnalyzeRank(out rakingDailyList))
                             {
@@ -359,14 +289,6 @@ namespace nicorankLib.Analyze.Input
                                 }
                                 aCmd.Parameters.Clear();
                             }
-
-                            // 先取り行の再登録時に前回分が残ると期間合計が二重計上になるため、
-                            // 同一トランザクションで当日行を置き換える（実日は存在チェックで
-                            // ここに来ないため、実質先取り行だけが対象になる。Issue #58）
-                            aCmd.CommandText = "DELETE FROM Dailylog WHERE 集計日 = @集計日";
-                            aCmd.Parameters.Clear();
-                            aCmd.Parameters.AddWithValue("@集計日", DateConvert.Time2String(targetDate, false));
-                            aCmd.ExecuteNonQuery();
 
                             aCmd.CommandText =
                                 @"INSERT INTO Dailylog( 

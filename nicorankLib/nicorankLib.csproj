@@ -245,7 +245,6 @@
   <ItemGroup>
     <Compile Include="Analyze\Input\Json\JsonReaderBase.cs" />
     <Compile Include="Analyze\Input\Json\JsonReaderDaily.cs" />
-    <Compile Include="Analyze\Input\Json\NvApiDailyReader.cs" />
     <Compile Include="Analyze\Input\Json\JsonReaderMonthly.cs" />
     <Compile Include="Analyze\Input\Json\JsonReaderTotal.cs" />
     <Compile Include="Analyze\Input\Json\JsonReaderWeekly.cs" />
