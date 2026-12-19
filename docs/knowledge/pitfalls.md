@@ -323,7 +323,7 @@
 
 ### 31. nvapi 直接取得の落とし穴（Issue #58・2026-12）
 
-- **meta.status=400 を区別しないと cookie 切れが静かに隠れる**：`FetchJson` が非 200 を一律 null にすると、セッション切れでも当日分は JSON フォールバックで「動いて見える」ままになり、r18 の鮮度だけ失われる。400 は即時リトライしても回復しないため、`meta.status` を呼び出し側まで伝えて 400 は打ち切る。
+- **meta.status=400 を区別しないと cookie 切れが静かに隠れる**：`FetchJson` が非 200 を一律 null にすると、セッション切れでも一般の失敗と同じ扱いになり、原因が画面に出ないまま次日行が諦められる（r18 が欠けた状態で成功することもある）。400 は即時リトライしても回復しないため、`meta.status` を呼び出し側まで伝えて 400 は打ち切る。次日行の直接取得では、400 を含む取得失敗時に次日行を諦めて実日分のみで集計する。
 - **`term=24h` は日次でも元々 rolling 窓**：日次 JSON も `term=24h` で、差分の窓が 24h ぴったりでないのは既存性質。直接取得の変更点は取得時刻だけであり、窓補正は不要。
 - **csproj への `Compile` 登録忘れ**：`nicorankLib.csproj` は old-style のため、新規 `.cs` は `<Compile Include>` 追加が必須（忘れると `CS0246`）。
 - **cookie.txt は `user_session` の生値 1 行**：`CookieContainer` に `user_session` を入れ、Domain `.nicovideo.jp`・Path `/` で送る（フル Cookie 文字列ではない）。`DefaultRequestHeaders.Add("Cookie")` 方式だと net48 の `HttpClientHandler`（`UseCookies=true` 既定）が手動 Cookie ヘッダーをコンテナ内容で上書きし cookie が届かず r18 が欠ける。net8 の oldlog はヘッダー方式でも動くため、方式はランタイムごとに要確認。

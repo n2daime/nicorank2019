@@ -15,12 +15,12 @@
 
 ## 未完了タスク
 
-### 中間集計の当日分を nvapi 直接取得で鮮度を上げる（#58）
+### 中間集計の次日行を nvapi 直接取得で先取りする（#58）
 
-> 背景・検証結果（2026-12-19・cookie なしで全カテゴリ取得可、r18 のみ欠ける）は Issue #58 に記載。当日分のみ直接取得し、失敗時は従来 JSON で続行する。
+> 背景・検証結果（2026-12-19・cookie なしで全カテゴリ取得可、r18 のみ欠ける）は Issue #58 に記載。末尾の実日の次日行だけを直接取得し、失敗時は次日行を諦めて実日分のみで続行する。
 
-- [ ] 58.1 nvapi 直接取得 Input を `nicorankLib` に実装し、`TyukanAnalyze` の当日分に使う（`cookie.txt` あれば `user_session` 付与、なければ r18 欠落を `StatusLog` に出す）
-- [ ] 58.2 変換の単体テストと `specs.md`/`design.md`/`knowledge` への反映
+- [ ] 58.1 nvapi 直接取得 Input を `nicorankLib` に実装し、`TyukanAnalyze` の次日行（先取り）に使う（`cookie.txt` あれば `user_session` 付与、なければ r18 欠落を `StatusLog` に出す）
+- [ ] 58.2 変換・先取り処理の単体テストと `specs.md`/`design.md`/`knowledge` への反映
 
 ### 週刊/月次の更新待ち while(true) の上限（#52・Issueのみ・実装は別セッション）
 

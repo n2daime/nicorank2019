@@ -20,6 +20,9 @@ namespace nicorankLib.Analyze.Input
     {
         const string DATASOURCE = "DB/Dailylog.db";
 
+        /// <summary>先取り行の削除に失敗したときの案内。翌日の中間集計で修復されるのは実行した場合だけで、日が空くと残るため手動削除の条件も添える</summary>
+        private const string PseudoDeleteFailedMessage =
+            "先取り行の削除に失敗しました（翌日に中間集計を実行すると当日の実データで置き換わりますが、実行しない日が挟まる場合は手動で削除してください）";
 
         protected DateTime TargetStartDay;
 
@@ -32,9 +35,10 @@ namespace nicorankLib.Analyze.Input
         }
 
         /// <summary>
-        /// 集計するデイリーのリスト
+        /// 集計するデイリーのリスト。テストでは対象日を固定して
+        /// 実行日のDateTime.Todayに依存しない検証ができるよう protected にしている
         /// </summary>
-        List<DateTime> targetDateList;
+        protected List<DateTime> targetDateList;
 
         public override void setAnalyzeDay(DateTime analyzeDay)
         {
@@ -101,13 +105,13 @@ namespace nicorankLib.Analyze.Input
             bool pseudoInserted = false;
             try
             {
-                if (calcDailyRank(pseudoDate, new NvApiDailyReader(pseudoDate), isPseudo: true))
+                if (calcDailyRank(pseudoDate, CreatePseudoInput(pseudoDate), isPseudo: true))
                 {
                     pseudoInserted = true;
                 }
                 else
                 {
-                    StatusLog.WriteLine("先取り分の直接取得に失敗したため、実日分のみで中間集計します");
+                    StatusLog.WriteLine("先取り分の取得または登録に失敗したため、実日分のみで中間集計します");
                 }
 
                 StatusLog.WriteLine("\n中間ランキングを集計しています...");
@@ -130,6 +134,22 @@ namespace nicorankLib.Analyze.Input
         }
 
         /// <summary>
+        /// 先取り日の入力を作る。テストでは当日分の取得を HTTP なしのスタブに差し替える。
+        /// </summary>
+        protected virtual InputBase CreatePseudoInput(DateTime pseudoDate)
+        {
+            return new NvApiDailyReader(pseudoDate);
+        }
+
+        /// <summary>
+        /// 実日の入力を作る。テストでは外部 JSON の取得をスタブに差し替える（当日再取得の検証用）。
+        /// </summary>
+        protected virtual InputBase CreateDailyInput(DateTime targetDate)
+        {
+            return new JsonReaderDaily(targetDate);
+        }
+
+        /// <summary>
         /// 先取り行（翌日として登録した行）を Dailylog から削除する。
         /// </summary>
         protected void DeleteDailylogRows(DateTime targetDate)
@@ -140,7 +160,7 @@ namespace nicorankLib.Analyze.Input
             {
                 if (!dbCtrl.Open(DATASOURCE))
                 {
-                    StatusLog.WriteLine("先取り行の削除に失敗しました（Dailylog.db を開けませんでした。残存時は翌日の実日集計で再取得して修復されます）");
+                    StatusLog.WriteLine(PseudoDeleteFailedMessage);
                     return;
                 }
                 using (var aCmd = dbCtrl.Connection.CreateCommand())
@@ -154,7 +174,7 @@ namespace nicorankLib.Analyze.Input
             catch (Exception ex)
             {
                 ErrLog.GetInstance().Write(ex);
-                StatusLog.WriteLine("先取り行の削除に失敗しました（残存時は翌日の実日集計で再取得して修復されます）");
+                StatusLog.WriteLine(PseudoDeleteFailedMessage);
             }
             finally
             {
@@ -316,7 +336,7 @@ namespace nicorankLib.Analyze.Input
                         // 実行時点までの窓になる（Issue #58）。
                         List<Ranking> rakingDailyList;
                         using (var dailyInput = new RankingAnalyze(
-                            input ?? new JsonReaderDaily(targetDate),
+                            input ?? CreateDailyInput(targetDate),
                             new List<BasicOptionBase> { new SabunReader(BaseDay) }))
                         {
                             if (!dailyInput.AnalyzeRank(out rakingDailyList))
@@ -361,8 +381,8 @@ namespace nicorankLib.Analyze.Input
                             }
 
                             // 先取り行の再登録時に前回分が残ると期間合計が二重計上になるため、
-                            // 同一トランザクションで当日行を置き換える（実日は存在チェックで
-                            // ここに来ないため、実質先取り行だけが対象になる。Issue #58）
+                            // 同一トランザクションで対象日行を置き換える（先取り行に加え、
+                            // 当日再取得した実日行も既存行を消してから入れ直す。Issue #58）
                             aCmd.CommandText = "DELETE FROM Dailylog WHERE 集計日 = @集計日";
                             aCmd.Parameters.Clear();
                             aCmd.Parameters.AddWithValue("@集計日", DateConvert.Time2String(targetDate, false));
@@ -431,6 +451,9 @@ namespace nicorankLib.Analyze.Input
                         {
                             ErrLog.GetInstance().Write(ex);
                             aCmd.Transaction.Rollback();
+                            // 書き込み失敗を成功として返すと、先取りでは「登録できた」前提で
+                            // 集計に進み案内も出ない。呼び出し側が失敗として扱えるよう false にする。
+                            return false;
                         }
 
                     }

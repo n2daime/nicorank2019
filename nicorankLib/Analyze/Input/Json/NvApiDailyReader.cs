@@ -19,8 +19,8 @@ namespace nicorankLib.Analyze.Json
     /// 取りに行くため、当日分が oldlog の取得時刻に依存して鮮度が上がらなかった。
     /// nvapi の count は累積値で、差分は後段の SabunReader が実日（2:00 時点）の LogOfficial と引く構造のため、
     /// 次日行として直接引けば「実日 2:00 → 実行時点」の窓を合算できる（Issue #58）。
-    /// cookie.txt がカレントにあれば user_session を付与して r18 まで取得し、なければ
-    /// cookie なしで取得する（r18 は欠ける。欠落は StatusLog に出す）。
+    /// cookie.txt が exe の隣（BaseDirectory）かカレントにあれば user_session を付与して r18 まで取得し、
+    /// なければ cookie なしで取得する（r18 は欠ける。欠落は StatusLog に出す）。
     /// 取得失敗時は呼び出し側（TyukanAnalyze）が次日行を諦めて実日分のみで集計する。
     /// </summary>
     public class NvApiDailyReader : InputBase
@@ -39,6 +39,15 @@ namespace nicorankLib.Analyze.Json
 
         /// <summary>カテゴリ取得の並列度。oldlog の Parallel.ForEach(MaxDegreeOfParallelism=5) と揃える</summary>
         private const int MaxDegreeOfParallelism = 5;
+
+        /// <summary>各カテゴリで取得する最大ページ数。oldlog の GetGenreRanking / GetTeibanRanking の maxpage 既定値と揃える</summary>
+        private const int MaxPage = 20;
+
+        /// <summary>1 ページあたりの取得件数。nvapi の上限と oldlog の pageSize 既定値（100）に合わせる</summary>
+        private const int PageSize = 100;
+
+        /// <summary>進捗ログを出すカテゴリ完了数の間隔。全カテゴリで画面が流れすぎないよう 20 件ごとに出す</summary>
+        private const int ProgressLogInterval = 20;
 
         protected DateTime calcAnalyzeDay;
 
@@ -266,6 +275,14 @@ namespace nicorankLib.Analyze.Json
         private int _meta400Seen;
 
         /// <summary>
+        /// 取得用の HttpClient。リクエストごとに生成・破棄すると接続プールが効かず
+        /// 大量の TIME_WAIT を作るため（net48 では顕著）、AnalyzeRank の間 1 つを共有して
+        /// 終了時に破棄する。生成は並列取得から呼ばれるため lock で保護する。
+        /// </summary>
+        private HttpClient _httpClient;
+        private readonly object _httpClientLock = new object();
+
+        /// <summary>
         /// JSON を取得する。HTTP 非成功・meta.status 非 200・例外時は null（呼び出し側が再試行する）。
         /// テストでは差し替えて実際の HTTP なしで再現する（JsonReaderBase.TryDownloadText と同型）。
         /// </summary>
@@ -278,47 +295,77 @@ namespace nicorankLib.Analyze.Json
             }
             string workUrl = ApiUrlBuilder.Build(url, merged);
 
-            // Cookie は DefaultRequestHeaders.Add("Cookie") ではなく CookieContainer で送る。
-            // net48 の HttpClientHandler は UseCookies=true のままだと手動 Cookie ヘッダーを
-            // CookieContainer の内容で上書きするため、Add 方式だと cookie が届かず r18 が欠ける。
-            var cookieContainer = new System.Net.CookieContainer();
-            if (!string.IsNullOrEmpty(_cookie) && !TryCreateCookieContainer(_cookie, out cookieContainer))
+            try
             {
-                // cookie.txt の内容が不正（2 行・予約文字等）の場合、cookie なしで続行する。
-                // 原因が画面に見えないと cookie.txt を直す手掛かりがないため StatusLog に出す。
-                StatusLog.WriteLine("cookie.txt を読み込めませんでした（r18 は取得しません）");
-                _cookie = string.Empty;
-            }
-            using (var handler = new System.Net.Http.HttpClientHandler { UseCookies = true, CookieContainer = cookieContainer })
-            {
-                using (var client = new HttpClient(handler))
+                using (var response = GetHttpClient().GetAsync(workUrl).Result)
                 {
-                    client.Timeout = RequestTimeout;
-                    client.DefaultRequestHeaders.UserAgent.ParseAdd(UserAgent);
-                    try
+                    response.EnsureSuccessStatusCode();
+                    string text = response.Content.ReadAsStringAsync().Result;
+                    var res = JsonConvert.DeserializeObject<T>(text, Settings);
+                    if (res == null || res.Meta == null)
                     {
-                        var response = client.GetAsync(workUrl).Result;
-                        response.EnsureSuccessStatusCode();
-                        string text = response.Content.ReadAsStringAsync().Result;
-                        var res = JsonConvert.DeserializeObject<T>(text, Settings);
-                        if (res == null || res.Meta == null)
-                        {
-                            return null;
-                        }
-                        // meta.status を呼び出し側が区別できるよう、非 200 でも res を返す。
-                        // 400 はセッション切れを示すため、リトライせずに失敗扱いにする（呼び出し側で判定する）。
-                        if (res.Meta.Status == 400)
-                        {
-                            System.Threading.Interlocked.Exchange(ref _meta400Seen, 1);
-                        }
-                        return res;
-                    }
-                    catch (Exception ex)
-                    {
-                        ErrLog.GetInstance().Write(ex);
                         return null;
                     }
+                    // meta.status を呼び出し側が区別できるよう、非 200 でも res を返す。
+                    // 400 はセッション切れを示すため、リトライせずに失敗扱いにする（呼び出し側で判定する）。
+                    if (res.Meta.Status == 400)
+                    {
+                        System.Threading.Interlocked.Exchange(ref _meta400Seen, 1);
+                    }
+                    return res;
                 }
+            }
+            catch (Exception ex)
+            {
+                ErrLog.GetInstance().Write(ex);
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// 取得用の HttpClient を返す（初回だけ生成して AnalyzeRank の間共有する）。
+        /// </summary>
+        private HttpClient GetHttpClient()
+        {
+            lock (_httpClientLock)
+            {
+                if (_httpClient != null) return _httpClient;
+
+                // Cookie は DefaultRequestHeaders.Add("Cookie") ではなく CookieContainer で送る。
+                // net48 の HttpClientHandler は UseCookies=true のままだと手動 Cookie ヘッダーを
+                // CookieContainer の内容で上書きするため、Add 方式だと cookie が届かず r18 が欠ける。
+                var cookieContainer = new System.Net.CookieContainer();
+                if (!string.IsNullOrEmpty(_cookie))
+                {
+                    // 不正な cookie は AnalyzeRank の冒頭で検証・クリア済み。ここで false になるのは
+                    // AnalyzeRank を経由せず FetchJson を直接呼んだ場合だけなので、cookie なしで続行する。
+                    TryCreateCookieContainer(_cookie, out cookieContainer);
+                }
+
+                // net48 の HttpClient は ServicePointManager.DefaultConnectionLimit（既定 2）に従うため、
+                // 共有クライアントのままでは並列度 5 が活かせない。ホストあたりの接続上限を並列度以上へ
+                // 引き上げる（プロセス全体の設定。取得を並列 5 で行うこのアプリの方針に合わせる）。
+                if (System.Net.ServicePointManager.DefaultConnectionLimit < MaxDegreeOfParallelism)
+                {
+                    System.Net.ServicePointManager.DefaultConnectionLimit = MaxDegreeOfParallelism;
+                }
+
+                var handler = new System.Net.Http.HttpClientHandler { UseCookies = true, CookieContainer = cookieContainer };
+                var client = new HttpClient(handler);
+                client.Timeout = RequestTimeout;
+                client.DefaultRequestHeaders.UserAgent.ParseAdd(UserAgent);
+                _httpClient = client;
+                return _httpClient;
+            }
+        }
+
+        /// <summary>共有している HttpClient を破棄する（AnalyzeRank の終了時に呼ぶ）。</summary>
+        private void DisposeHttpClient()
+        {
+            lock (_httpClientLock)
+            {
+                _httpClient?.Dispose();
+                _httpClient = null;
             }
         }
 
@@ -352,9 +399,25 @@ namespace nicorankLib.Analyze.Json
                 if (res != null && res.Meta.Status == 200) return res;
                 // 400 はセッション切れで即時リトライしても回復しないため打ち切る
                 if (res != null && res.Meta.Status == 400) return null;
-                StatusLog.WriteLine($"{label}の取得エラー。リトライします...{attempt + 1}回目");
+                WriteRetryLog(label, attempt);
             }
             return null;
+        }
+
+        /// <summary>
+        /// 再試行ログを出す。最後の試行が失敗したときは「リトライします」と出さない
+        /// （実際にはもう試行しないため、見ている人が待ち続けるのを防ぐ）。
+        /// </summary>
+        private static void WriteRetryLog(string label, int attempt)
+        {
+            if (attempt + 1 < CategoryAttemptCount)
+            {
+                StatusLog.WriteLine($"{label}の取得エラー。リトライします...{attempt + 1}回目");
+            }
+            else
+            {
+                StatusLog.WriteLine($"{label}の取得に失敗しました");
+            }
         }
 
         private static readonly JsonSerializerSettings Settings = new JsonSerializerSettings
@@ -379,11 +442,11 @@ namespace nicorankLib.Analyze.Json
             {
                 var workItems = new List<Item>();
                 bool ok = true;
-                for (uint page = 1; page <= 20; page++)
+                for (uint page = 1; page <= MaxPage; page++)
                 {
                     var query = new Dictionary<string, string>(queryBase)
                     {
-                        { "pageSize", "100" },
+                        { "pageSize", PageSize.ToString() },
                         { "page", page.ToString() }
                     };
                     var res = FetchJson<RankingRoot>(url, query);
@@ -405,7 +468,7 @@ namespace nicorankLib.Analyze.Json
                     outItems.AddRange(workItems);
                     return true;
                 }
-                StatusLog.WriteLine($"{label}の取得エラー。リトライします...{attempt + 1}回目");
+                WriteRetryLog(label, attempt);
             }
             return false;
         }
@@ -509,6 +572,14 @@ namespace nicorankLib.Analyze.Json
                 {
                     StatusLog.WriteLine("cookie.txt を読み込めませんでした（r18 は取得しません）");
                 }
+                else if (!TryCreateCookieContainer(_cookie, out _))
+                {
+                    // cookie.txt の内容が不正（2 行・予約文字等）の場合、ここで 1 回だけ検証して
+                    // cookie なしに確定する。取得のたびに検証すると並列スレッドから _cookie を
+                    // 書き換えることになり、同じ案内が複数回出る恐れがあるため。
+                    StatusLog.WriteLine("cookie.txt を読み込めませんでした（r18 は取得しません）");
+                    _cookie = string.Empty;
+                }
 
                 var genreRes = FetchWithRetry<GenresRoot>("https://nvapi.nicovideo.jp/v2/genres", null, "ジャンル一覧");
                 if (genreRes == null || genreRes.Data?.Genres == null)
@@ -586,9 +657,9 @@ namespace nicorankLib.Analyze.Json
                     {
                         results[pair.index] = list;
                     }
-                    // 万単位の取得で止まって見えるのを防ぐため、20 カテゴリごとに進捗を出す
+                    // 万単位の取得で止まって見えるのを防ぐため、一定カテゴリごとに進捗を出す
                     int done = System.Threading.Interlocked.Increment(ref completed);
-                    if (done % 20 == 0 || done == categories.Count)
+                    if (done % ProgressLogInterval == 0 || done == categories.Count)
                     {
                         StatusLog.WriteLine($"当日分を取得中... {done}/{categories.Count} カテゴリ");
                     }
@@ -617,6 +688,11 @@ namespace nicorankLib.Analyze.Json
                 ErrLog.GetInstance().Write(ex);
                 rankings = new List<Ranking>();
                 return false;
+            }
+            finally
+            {
+                // 成功・失敗どちらでも共有 HttpClient を破棄する（接続を残さない）
+                DisposeHttpClient();
             }
         }
     }

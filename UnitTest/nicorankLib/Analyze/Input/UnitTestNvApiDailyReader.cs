@@ -1,9 +1,11 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using nicorankLib.Analyze.Json;
 using nicorankLib.Analyze.model;
+using nicorankLib.Util;
 
 namespace UnitTest.nicorankLib.Analyze.Input
 {
@@ -289,6 +291,95 @@ namespace UnitTest.nicorankLib.Analyze.Input
 
             Assert.IsFalse(ok);
             Assert.AreEqual(0, rankings.Count);
+        }
+
+        /// <summary>StatusLog の出力をテストから確認するためのキャプチャ</summary>
+        private class CapturingStatusLogWriter : IStatusLogWriter
+        {
+            public readonly List<string> Lines = new List<string>();
+
+            public void Write(string log)
+            {
+                lock (Lines)
+                {
+                    Lines.Add(log);
+                }
+            }
+        }
+
+        private static string CreateTempWorkDirWithCookie(string cookieContent)
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "nicorank_nvapi_cookie_test_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, "cookie.txt"), cookieContent);
+            return dir;
+        }
+
+        private static void DeleteTempDir(string dir)
+        {
+            try
+            {
+                if (Directory.Exists(dir))
+                {
+                    Directory.Delete(dir, true);
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        [TestMethod]
+        public void AnalyzeRank_InvalidCookieFile_ReportsOnceAndContinuesWithoutCookie()
+        {
+            // cookie.txt の内容が不正（区切り文字を含む等）でも取得自体は cookie なしで続行し、
+            // 案内は AnalyzeRank 冒頭の 1 回だけにする（並列取得から同じ案内を繰り返し出さない）。
+            string dir = CreateTempWorkDirWithCookie("a;b");
+            string savedDir = Environment.CurrentDirectory;
+            var writer = new CapturingStatusLogWriter();
+            try
+            {
+                Environment.CurrentDirectory = dir;
+                StatusLog.SetLogWriter(writer);
+                var reader = new StubNvApiDailyReader();
+
+                bool ok = reader.AnalyzeRank(out var rankings);
+
+                Assert.IsTrue(ok);
+                Assert.AreEqual(1, writer.Lines.Count(l => l.Contains("cookie.txt を読み込めませんでした")));
+            }
+            finally
+            {
+                StatusLog.SetLogWriter(null);
+                Environment.CurrentDirectory = savedDir;
+                DeleteTempDir(dir);
+            }
+        }
+
+        [TestMethod]
+        public void AnalyzeRank_ValidCookieFile_DoesNotReportCookieError()
+        {
+            string dir = CreateTempWorkDirWithCookie("user_session_83033_abc123");
+            string savedDir = Environment.CurrentDirectory;
+            var writer = new CapturingStatusLogWriter();
+            try
+            {
+                Environment.CurrentDirectory = dir;
+                StatusLog.SetLogWriter(writer);
+                var reader = new StubNvApiDailyReader();
+
+                bool ok = reader.AnalyzeRank(out var rankings);
+
+                Assert.IsTrue(ok);
+                Assert.AreEqual(0, writer.Lines.Count(l => l.Contains("cookie.txt を読み込めませんでした")));
+                Assert.AreEqual(0, writer.Lines.Count(l => l.Contains("cookie.txt が見つかりません")));
+            }
+            finally
+            {
+                StatusLog.SetLogWriter(null);
+                Environment.CurrentDirectory = savedDir;
+                DeleteTempDir(dir);
+            }
         }
     }
 }
