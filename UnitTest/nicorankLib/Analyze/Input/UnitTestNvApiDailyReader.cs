@@ -254,6 +254,33 @@ namespace UnitTest.nicorankLib.Analyze.Input
         }
 
         [TestMethod]
+        public void TryCreateCookieContainer_ValidCookie_ReturnsTrue()
+        {
+            bool ok = NvApiDailyReader.TryCreateCookieContainer("user_session_83033_abc123", out var container);
+
+            Assert.IsTrue(ok);
+            Assert.AreEqual(1, container.GetCookies(new Uri("https://nvapi.nicovideo.jp/v1/ranking/genre/all")).Count);
+        }
+
+        [TestMethod]
+        public void TryCreateCookieContainer_InvalidCookie_ReturnsFalseWithoutThrow()
+        {
+            bool ok = NvApiDailyReader.TryCreateCookieContainer("a;b", out var container);
+
+            Assert.IsFalse(ok);
+            Assert.AreEqual(0, container.GetCookies(new Uri("https://nvapi.nicovideo.jp/v1/ranking/genre/all")).Count);
+        }
+
+        [TestMethod]
+        public void TryCreateCookieContainer_EmptyCookie_ReturnsTrue()
+        {
+            bool ok = NvApiDailyReader.TryCreateCookieContainer("", out var container);
+
+            Assert.IsTrue(ok);
+            Assert.AreEqual(0, container.GetCookies(new Uri("https://nvapi.nicovideo.jp/v1/ranking/genre/all")).Count);
+        }
+
+        [TestMethod]
         public void AnalyzeRank_CategoryFailure_ReturnsFalse()
         {
             var reader = new StubNvApiDailyReader { FailAllGenre = true };

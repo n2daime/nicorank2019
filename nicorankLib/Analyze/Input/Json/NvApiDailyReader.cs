@@ -281,23 +281,16 @@ namespace nicorankLib.Analyze.Json
             // Cookie は DefaultRequestHeaders.Add("Cookie") ではなく CookieContainer で送る。
             // net48 の HttpClientHandler は UseCookies=true のままだと手動 Cookie ヘッダーを
             // CookieContainer の内容で上書きするため、Add 方式だと cookie が届かず r18 が欠ける。
-            using (var handler = new System.Net.Http.HttpClientHandler { UseCookies = true })
+            var cookieContainer = new System.Net.CookieContainer();
+            if (!string.IsNullOrEmpty(_cookie) && !TryCreateCookieContainer(_cookie, out cookieContainer))
             {
-                if (!string.IsNullOrEmpty(_cookie))
-                {
-                    try
-                    {
-                        handler.CookieContainer.Add(new System.Net.Cookie("user_session", _cookie) { Domain = ".nicovideo.jp", Path = "/" });
-                    }
-                    catch (System.Net.CookieException ex)
-                    {
-                        // cookie.txt の内容が不正（2 行・予約文字等）の場合、cookie なしで続行する。
-                        // 原因が画面に見えないと cookie.txt を直す手掛かりがないため StatusLog に出す。
-                        ErrLog.GetInstance().Write(ex);
-                        StatusLog.WriteLine("cookie.txt を読み込めませんでした（r18 は取得しません）");
-                        _cookie = string.Empty;
-                    }
-                }
+                // cookie.txt の内容が不正（2 行・予約文字等）の場合、cookie なしで続行する。
+                // 原因が画面に見えないと cookie.txt を直す手掛かりがないため StatusLog に出す。
+                StatusLog.WriteLine("cookie.txt を読み込めませんでした（r18 は取得しません）");
+                _cookie = string.Empty;
+            }
+            using (var handler = new System.Net.Http.HttpClientHandler { UseCookies = true, CookieContainer = cookieContainer })
+            {
                 using (var client = new HttpClient(handler))
                 {
                     client.Timeout = RequestTimeout;
@@ -326,6 +319,25 @@ namespace nicorankLib.Analyze.Json
                         return null;
                     }
                 }
+            }
+        }
+
+        /// <summary>
+        /// cookie 値から CookieContainer を作る。内容が不正（予約文字等）なら false を返し、
+        /// 例外を投げない（呼び出し側が cookie なしで続行できるようにするため）。
+        /// </summary>
+        public static bool TryCreateCookieContainer(string cookie, out System.Net.CookieContainer container)
+        {
+            container = new System.Net.CookieContainer();
+            if (string.IsNullOrEmpty(cookie)) return true;
+            try
+            {
+                container.Add(new System.Net.Cookie("user_session", cookie) { Domain = ".nicovideo.jp", Path = "/" });
+                return true;
+            }
+            catch (System.Net.CookieException)
+            {
+                return false;
             }
         }
 
