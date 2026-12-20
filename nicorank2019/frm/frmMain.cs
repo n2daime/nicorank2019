@@ -59,6 +59,10 @@ namespace nicorank2019.frm
         }
         private SPExecuteContext _spExecuteContext = null;
 
+        // 中間リアルタイム集計のON/OFF。集計スレッドからチェックボックスを読まないよう、
+        // 実行ボタン押下時にUIスレッドで退避する（起動ごとにOFFから始まる）。
+        private bool _useTyukanRealtime = false;
+
         // アプリ埋め込みアイコンのマニフェスト名。csproj の EmbeddedResource の LogicalName と一致させること。
         private const string AppIconResourceName = "nicorank2019.icon.ico";
 
@@ -160,6 +164,8 @@ namespace nicorank2019.frm
                 }
             }
             _tagExecuteContext = null;
+            // 中間リアルタイム集計のON/OFFもUIスレッドで退避する（既定OFF）
+            _useTyukanRealtime = rbTyukan.Checked && chkTyukanRealtime.Checked;
             // SP集計の条件はUIスレッドで退避する（集計スレッドからコントロールに触れないため）
             _spExecuteContext = null;
             if (rbSP.Checked)

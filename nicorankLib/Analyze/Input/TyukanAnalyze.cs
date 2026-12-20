@@ -20,18 +20,24 @@ namespace nicorankLib.Analyze.Input
     {
         const string DATASOURCE = "DB/Dailylog.db";
 
-        /// <summary>先取り行の削除に失敗したときの案内。翌日の中間集計で修復されるのは実行した場合だけで、日が空くと残るため手動削除の条件も添える</summary>
-        private const string PseudoDeleteFailedMessage =
-            "先取り行の削除に失敗しました（翌日に中間集計を実行すると当日の実データで置き換わりますが、実行しない日が挟まる場合は手動で削除してください）";
+        /// <summary>先取り失敗時の案内。実日分だけで中間集計を続行することを明示する</summary>
+        private const string PseudoFetchFailedMessage = "先取り分の取得に失敗したため、実日分のみで中間集計します";
 
         protected DateTime TargetStartDay;
 
         protected ISQLiteCtrl _dbCtrlOverride;
 
-        public TyukanAnalyze(DateTime targetStartDay, ISQLiteCtrl dbCtrl = null)
+        /// <summary>
+        /// 中間リアルタイム集計（末尾実日の次日を先取りして合算）を行うか。
+        /// 画面のチェックボックスから渡される。既定は false（従来どおり実日分のみ）。
+        /// </summary>
+        public bool UseRealtime { get; }
+
+        public TyukanAnalyze(DateTime targetStartDay, ISQLiteCtrl dbCtrl = null, bool useRealtime = false)
         {
             this.TargetStartDay = targetStartDay;
             _dbCtrlOverride = dbCtrl;
+            this.UseRealtime = useRealtime;
         }
 
         /// <summary>
@@ -96,41 +102,114 @@ namespace nicorankLib.Analyze.Input
                 StatusLog.WriteLine("");
             }
 
-            // 先取り: 末尾の実日（例: 12/19）の 2:00 時点以降（実行時点まで）の窓を、
-            // 翌日（例: 12/20）として nvapi から直接取得して Dailylog に登録し、calcTyukanRank
-            // で合算する。12/20 行は「次の日のデータを先取りしたもの」なので、集計が終わったら
-            // すぐ削除する（翌日の実データで上書きされるべきもの）。直接取得が失敗したら
-            // 12/20 行は諦めて、実日までの（2:00 時点の）中間集計で続行する（Issue #58）。
-            DateTime pseudoDate = this.targetDateList.Last().AddDays(1).Date;
-            bool pseudoInserted = false;
-            try
+            // 先取り（リアルタイム集計がONのときだけ）: 末尾の実日（例: 12/19）の 2:00 時点以降
+            // （実行時点まで）の窓を、翌日（例: 12/20）の差分として nvapi から直接取得する。
+            // 差分は Dailylog へは書かず、この後の calcTyukanRank の結果へメモリ上で合算する。
+            // Dailylog に実日以外を入れないことで、翌日以降の実データと衝突せず、当日行の
+            // 使い回しも保てる（Issue #58）。直接取得が失敗したら先取りを諦めて、
+            // 実日までの（2:00 時点の）中間集計で続行する。
+            List<Ranking> pseudoDeltaList = null;
+            if (this.UseRealtime)
             {
-                if (calcDailyRank(pseudoDate, CreatePseudoInput(pseudoDate), isPseudo: true))
+                DateTime pseudoDate = this.targetDateList.Last().AddDays(1).Date;
+                if (!TryAnalyzePseudoDelta(pseudoDate, out pseudoDeltaList))
                 {
-                    pseudoInserted = true;
-                }
-                else
-                {
-                    StatusLog.WriteLine("先取り分の取得または登録に失敗したため、実日分のみで中間集計します");
-                }
-
-                StatusLog.WriteLine("\n中間ランキングを集計しています...");
-                if (!calcTyukanRank(out rakingList, pseudoInserted ? (DateTime?)pseudoDate : null))
-                {
-                    StatusLog.WriteLine("\n中間ランキング集計に失敗しました");
-                    return false;
+                    pseudoDeltaList = null;
+                    StatusLog.WriteLine(PseudoFetchFailedMessage);
                 }
             }
-            finally
+
+            StatusLog.WriteLine("\n中間ランキングを集計しています...");
+            if (!calcTyukanRank(out rakingList))
             {
-                // 先取り行は calcTyukanRank で使った時点で用が終わるため、成功・失敗どちらでも残さない
-                if (pseudoInserted)
-                {
-                    DeleteDailylogRows(pseudoDate);
-                }
+                StatusLog.WriteLine("\n中間ランキング集計に失敗しました");
+                return false;
+            }
+
+            if (pseudoDeltaList != null)
+            {
+                MergePseudoDelta(rakingList, pseudoDeltaList);
             }
 
             return true;
+        }
+
+        /// <summary>
+        /// 末尾実日の次日（疑似日）の差分を取得する。Dailylog へは登録せず、SabunReader 適用後の
+        /// Ranking リストを返す。DB を開けない場合や入力取得に失敗した場合は false。
+        /// </summary>
+        protected bool TryAnalyzePseudoDelta(DateTime pseudoDate, out List<Ranking> deltaList)
+        {
+            deltaList = null;
+            try
+            {
+                using (var rankOfficial = new RankingHistory())
+                {
+                    if (!rankOfficial.Open())
+                    {
+                        return false;
+                    }
+                    DateTime baseDay = CalcSabunBaseDay(pseudoDate, rankOfficial);
+                    using (var dailyInput = new RankingAnalyze(
+                        CreatePseudoInput(pseudoDate),
+                        new List<BasicOptionBase> { new SabunReader(baseDay) }))
+                    {
+                        if (!dailyInput.AnalyzeRank(out deltaList))
+                        {
+                            deltaList = null;
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                ErrLog.GetInstance().Write(ex);
+                deltaList = null;
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// 先取り差分を実日集計結果へ ID 単位で合算する。既存 ID は4数値を加算し、
+        /// 実日に存在しない ID は先取り側の情報のまま追加する。実日側のメタ情報
+        /// （タイトル・投稿日・カテゴリ等）は従来の Dailylog 集計と同じくそのまま残す。
+        /// </summary>
+        private static void MergePseudoDelta(List<Ranking> realList, List<Ranking> deltaList)
+        {
+            var byId = new Dictionary<string, Ranking>();
+            foreach (var rank in realList)
+            {
+                byId[rank.ID] = rank;
+            }
+            foreach (var delta in deltaList)
+            {
+                if (byId.TryGetValue(delta.ID, out var existing))
+                {
+                    existing.CountPlay += delta.CountPlay;
+                    existing.CountComment += delta.CountComment;
+                    existing.CountMyList += delta.CountMyList;
+                    existing.CountLike += delta.CountLike;
+                }
+                else
+                {
+                    realList.Add(delta);
+                    byId[delta.ID] = delta;
+                }
+            }
+        }
+
+        /// <summary>差分の基準日。メンテナンス日ならさらに前日へさかのぼる</summary>
+        private static DateTime CalcSabunBaseDay(DateTime targetDate, RankingHistory rankOfficial)
+        {
+            DateTime baseDay = targetDate;
+            do
+            {
+                baseDay = baseDay.AddDays(-1);
+            }
+            while (rankOfficial.CheckMaintananceDay(baseDay));
+            return baseDay;
         }
 
         /// <summary>
@@ -142,47 +221,11 @@ namespace nicorankLib.Analyze.Input
         }
 
         /// <summary>
-        /// 実日の入力を作る。テストでは外部 JSON の取得をスタブに差し替える（当日再取得の検証用）。
+        /// 実日の入力を作る。テストでは外部 JSON の取得をスタブに差し替える。
         /// </summary>
         protected virtual InputBase CreateDailyInput(DateTime targetDate)
         {
             return new JsonReaderDaily(targetDate);
-        }
-
-        /// <summary>
-        /// 先取り行（翌日として登録した行）を Dailylog から削除する。
-        /// </summary>
-        protected void DeleteDailylogRows(DateTime targetDate)
-        {
-            bool ownsDbCtrl = _dbCtrlOverride == null;
-            ISQLiteCtrl dbCtrl = _dbCtrlOverride ?? new SQLiteCtrl();
-            try
-            {
-                if (!dbCtrl.Open(DATASOURCE))
-                {
-                    StatusLog.WriteLine(PseudoDeleteFailedMessage);
-                    return;
-                }
-                using (var aCmd = dbCtrl.Connection.CreateCommand())
-                {
-                    aCmd.CommandText = "DELETE FROM Dailylog WHERE 集計日 = @集計日";
-                    aCmd.Parameters.Clear();
-                    aCmd.Parameters.AddWithValue("@集計日", DateConvert.Time2String(targetDate, false));
-                    aCmd.ExecuteNonQuery();
-                }
-            }
-            catch (Exception ex)
-            {
-                ErrLog.GetInstance().Write(ex);
-                StatusLog.WriteLine(PseudoDeleteFailedMessage);
-            }
-            finally
-            {
-                if (ownsDbCtrl)
-                {
-                    dbCtrl.Dispose();
-                }
-            }
         }
 
         /// <summary>
@@ -191,7 +234,7 @@ namespace nicorankLib.Analyze.Input
         /// <param name="targetDate"></param>
         /// <param name="rakingDailyList"></param>
         /// <returns></returns>
-        protected bool calcTyukanRank(out List<Ranking> rakingList, DateTime? endDateOverride = null)
+        protected bool calcTyukanRank(out List<Ranking> rakingList)
         {
             rakingList = new List<Ranking>();
             try
@@ -220,8 +263,7 @@ namespace nicorankLib.Analyze.Input
                         aCmd.Parameters.Clear();
 
                         DateTime startDate = this.targetDateList.First();
-                        // 先取り行を合算するときは末尾を先取り日（翌日）に広げる
-                        DateTime endDate = endDateOverride ?? this.targetDateList.Last();
+                        DateTime endDate = this.targetDateList.Last();
 
                         aCmd.Parameters.AddWithValue("@集計開始日", DateConvert.Time2String(startDate, false));
                         aCmd.Parameters.AddWithValue("@集計終了日", DateConvert.Time2String(endDate, false));
@@ -271,7 +313,7 @@ namespace nicorankLib.Analyze.Input
         /// <param name="targetDate"></param>
         /// <param name="rakingDailyList"></param>
         /// <returns></returns>
-        protected bool calcDailyRank(DateTime targetDate, InputBase input = null, bool isPseudo = false)
+        protected bool calcDailyRank(DateTime targetDate)
         {
             // 注入された接続は呼び出し側の所有物のため破棄しない。自前生成分のみ破棄する
             // （二重usingの外側をtry/finally化。内側のrankOfficialは自前生成のためusingのまま）
@@ -302,41 +344,30 @@ namespace nicorankLib.Analyze.Input
                         aCmd.Parameters.Clear();
                         aCmd.Parameters.AddWithValue("@集計日", DateConvert.Time2String(targetDate, false));
 
-                        //実行結果の取得。過去日は既に登録済みなら使い回し、当日は常に再取得する。
-                        //先取り行が残存した翌日の実日（当日）は、使い回すと実データが欠けたまま
-                        //固定されるため、必ず JsonReaderDaily で取り直して置き換える（Issue #58）。
-                        //先取り行（isPseudo）も既存チェックをせず常に登録する（集計後に削除するため残存は想定外）。
-                        if (!isPseudo && targetDate.Date < DateTime.Today.Date)
+                        //実行結果の取得。既に登録済みなら過去日・当日を問わず使い回す。
+                        //先取り（UseRealtime）は Dailylog に書かずメモリ合算するため、
+                        //ここに疑似行が混ざることはなく、当日行を再取得する必要もない（Issue #58）。
+                        using (var reader = aCmd.ExecuteReader())
                         {
-                            using (var reader = aCmd.ExecuteReader())
+                            if (reader.Read())
                             {
-                                if (reader.Read())
-                                {
-                                    //すでに集計済
-                                    return true;
-                                }
+                                //すでに集計済
+                                return true;
                             }
                         }
 
                         //集計していないので、集計する必要がある
                         //集計に必要なオプションを作成する
-                        DateTime BaseDay = targetDate;
-                        do {
-                            BaseDay = BaseDay.AddDays(-1);
-
-                        }//差分対象がメンテナンス日であればさらに一日さかのぼる 
-                        while (rankOfficial.CheckMaintananceDay(BaseDay));
+                        DateTime BaseDay = CalcSabunBaseDay(targetDate, rankOfficial);
 
                         // 日次集計の使い捨てパイプライン。using で破棄する。
                         // なぜここでも閉じるか: 中身は現状資源を持たない SabunReader だけだが、
                         // 日別ループで繰り返し生成されるため、将来資源持ちが混ざっても積み上がらないようにするため。
-                        // 実日は従来の JsonReaderDaily、先取り行は NvApiDailyReader を使う。
-                        // SabunReader の基準日は targetDate の前日（メンテ日はさかのぼる）で、
-                        // 先取り行では「当日（2:00 時点の LogOfficial）」から差分を取るため
-                        // 実行時点までの窓になる（Issue #58）。
+                        // 実日は従来の JsonReaderDaily を使う。
+                        // SabunReader の基準日は targetDate の前日（メンテ日はさかのぼる）。
                         List<Ranking> rakingDailyList;
                         using (var dailyInput = new RankingAnalyze(
-                            input ?? CreateDailyInput(targetDate),
+                            CreateDailyInput(targetDate),
                             new List<BasicOptionBase> { new SabunReader(BaseDay) }))
                         {
                             if (!dailyInput.AnalyzeRank(out rakingDailyList))
@@ -380,14 +411,6 @@ namespace nicorankLib.Analyze.Input
                                 aCmd.Parameters.Clear();
                             }
 
-                            // 先取り行の再登録時に前回分が残ると期間合計が二重計上になるため、
-                            // 同一トランザクションで対象日行を置き換える（先取り行に加え、
-                            // 当日再取得した実日行も既存行を消してから入れ直す。Issue #58）
-                            aCmd.CommandText = "DELETE FROM Dailylog WHERE 集計日 = @集計日";
-                            aCmd.Parameters.Clear();
-                            aCmd.Parameters.AddWithValue("@集計日", DateConvert.Time2String(targetDate, false));
-                            aCmd.ExecuteNonQuery();
-
                             aCmd.CommandText =
                                 @"INSERT INTO Dailylog( 
                                  '集計日' , 'ID', 'タイトル',
@@ -407,8 +430,6 @@ namespace nicorankLib.Analyze.Input
                                  @マイリストランク , @マイリスト数 , @マイリスト補正 , @マイリストポイント , 
                                  @いいねランク , @いいね数 , @いいね補正 , @いいねポイント , 
                                  @イメージパス)";
-
-                            aCmd.Parameters.AddWithValue("@集計日", DateConvert.Time2String(targetDate, false));
 
                             foreach (var rank in rakingDailyList)
                             {
@@ -451,8 +472,8 @@ namespace nicorankLib.Analyze.Input
                         {
                             ErrLog.GetInstance().Write(ex);
                             aCmd.Transaction.Rollback();
-                            // 書き込み失敗を成功として返すと、先取りでは「登録できた」前提で
-                            // 集計に進み案内も出ない。呼び出し側が失敗として扱えるよう false にする。
+                            // 書き込み失敗を成功として返すと、呼び出し側は実データが登録された前提で
+                            // 中間集計に進んでしまう。失敗として扱えるよう false にする。
                             return false;
                         }
 
