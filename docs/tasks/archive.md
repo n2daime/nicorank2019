@@ -1045,9 +1045,9 @@
   - zip はホワイトリスト方式で作成し、エントリ一覧（nicorank2019 12件 / SnapShot 9件 / oldlog 5件）で DB・設定本体・pdb・Output・System.*.dll 等が含まれないことを確認。`nicorank.xml.org` の SHA256 一致、`nicorank2019.exe` の版数 `2026.12.20.0` を確認
   - GitHub Release の添付3件はサイズ・sha256 ともローカル生成物と一致
   - ユーザー実行確認（2026-12-20）: DB最適化で `Dailylog.db` を全行削除したうえで、新 UI の OFF 既定・ON（先取りあり）の両方を実行し、問題なし
-- **version.json**: `tools/make-version.ps1` で生成（sha256 `499cf080df71d481b38bfa874707dee85990b38ad7c7fd430f7600a8d52f0756`、size 16,098,701、url は添付asset）。生成物は `releases/v20261220/version.json`（控え: `%TEMP%\nicorank_version_v20261220\version.json`）。NAS の `https://2daime.myds.me/nicorank/update/version.json` への配置は人間が行う（release.md の運用）。配置後に自動更新の通知が有効になる
+- **version.json**: `tools/make-version.ps1` で生成（sha256 `499cf080df71d481b38bfa874707dee85990b38ad7c7fd430f7600a8d52f0756`、size 16,098,701、url は添付asset）。生成物は `releases/v20261220/version.json`。NAS の `https://2daime.myds.me/nicorank/update/version.json` へ 2026-12-20 に配置済み（人間作業）。公開URLは HTTP 200・ローカル生成物と SHA256 一致（`805EFFC6F29E9503636611B07387F884635FB13198B3B27727018816C0334D7A`）、asset URL は最終 200・Content-Length 16,098,701 を確認。自動更新の通知が有効になった
 - **同期**: `main` → `develop` を `--no-ff` でバックマージ（`af09b68`）して push 済み。バックマージ直後は `git diff main develop --stat` が空。本エントリ追記により develop が1件先行（前回リリースと同様）
 - **注意**: 試作版（`1be1e29` 以前）を実行した環境では `Dailylog.db` を一度削除してから使う（pitfalls 項目32）
-- **残課題**: `version.json` の NAS 配置・公開確認は人間作業。配置後の公開確認は別途対応
+- **残課題**: なし（`version.json` のNAS配置・公開確認済み）
 
 
