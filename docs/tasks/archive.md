@@ -1027,4 +1027,27 @@
 - **注意**: 試作版（`1be1e29` 以前）を実行した環境は当日・過去日の疑似行が残り得る。`Dailylog` は再集計可能なキャッシュなので、新方式を初めて使う前に DB最適化で `Dailylog.db` を削除するか、pitfalls 項目32の DELETE を一度実行する。
 - **残課題**: GitHub へのプッシュはユーザー指示待ち。`develop → main` のリリースは別途指示時のみ。
 
+---
+
+## 2026-12-20 リリース v20261220_nicorank
+
+- **タグ**: `v20261220_nicorank`（main HEAD `8d52793` を指す。`git rev-parse "v20261220_nicorank^{commit}"` で確認）
+- **GitHub Release**: https://github.com/n2daime/nicorank2019/releases/tag/v20261220_nicorank
+- **含まれる変更**: #58（中間集計のリアルタイム集計・ON/OFF チェックボックス・先取り差分のメモリ合算・試作版疑似行残存対策）
+- **成果物**:
+  - `nicorank2019.zip`（16,098,701 bytes / sha256 `499cf080df71d481b38bfa874707dee85990b38ad7c7fd430f7600a8d52f0756`）
+  - `nicorank_SnapShot.zip`（16,445,511 bytes / sha256 `3124f313ca22140262bb11bfd443ce599a2a03b29623f368d6209dff527487e9`。今回の変更なしだが配布物統一のため同梱）
+  - `nicorank_oldlog.zip`（6,052,872 bytes / sha256 `8f9ca8a54be0ca6a2070cbbc050017ec4d542e01a838ae0641f97f12209adbfa`。同上）
+- **版数**: `nicorank2019.exe` = 2026.12.20.0（`version.json` の `2026.12.20` と対応）
+- **検証**:
+  - `dotnet restore nicorank2019.sln` 成功、`dotnet test UnitTest/UnitTest.csproj` 477件 PASS（EXIT CODE=0）、`dotnet build nicorank2019.sln -c Release` 成功（EXIT CODE=0）
+  - `bin/Release/lib` に4 DLL + `lib/runtimes/win-{x64,x86,arm}/native/e_sqlite3.dll` の3件、`nicorank2019.exe.config` / `nicorank_SnapShot.exe.config` / `nicorankUpdater.exe.config` に `loadFromRemoteSources`、`bin/Release/nicorank.xml` と `依存ファイル/nicorank.xml` の SHA256 一致（`14A5D06F95706BCEDEF4CA6E50E9E3FB5EE65C20BF39BC1B92192BCBA57F3E95`）
+  - zip はホワイトリスト方式で作成し、エントリ一覧（nicorank2019 12件 / SnapShot 9件 / oldlog 5件）で DB・設定本体・pdb・Output・System.*.dll 等が含まれないことを確認。`nicorank.xml.org` の SHA256 一致、`nicorank2019.exe` の版数 `2026.12.20.0` を確認
+  - GitHub Release の添付3件はサイズ・sha256 ともローカル生成物と一致
+  - ユーザー実行確認（2026-12-20）: DB最適化で `Dailylog.db` を全行削除したうえで、新 UI の OFF 既定・ON（先取りあり）の両方を実行し、問題なし
+- **version.json**: `tools/make-version.ps1` で生成（sha256 `499cf080df71d481b38bfa874707dee85990b38ad7c7fd430f7600a8d52f0756`、size 16,098,701、url は添付asset）。生成物は `releases/v20261220/version.json`（控え: `%TEMP%\nicorank_version_v20261220\version.json`）。NAS の `https://2daime.myds.me/nicorank/update/version.json` への配置は人間が行う（release.md の運用）。配置後に自動更新の通知が有効になる
+- **同期**: `main` → `develop` を `--no-ff` でバックマージ（`af09b68`）して push 済み。バックマージ直後は `git diff main develop --stat` が空。本エントリ追記により develop が1件先行（前回リリースと同様）
+- **注意**: 試作版（`1be1e29` 以前）を実行した環境では `Dailylog.db` を一度削除してから使う（pitfalls 項目32）
+- **残課題**: `version.json` の NAS 配置・公開確認は人間作業。配置後の公開確認は別途対応
+
 
