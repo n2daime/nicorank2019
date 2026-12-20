@@ -47,17 +47,22 @@ AnalyzeRank():
 
 `calcRanking` の6種の順位（すべて並列）: 総合（PointTotal 降順）/ 再生 / コメント / マイリスト / いいね / カテゴリ（`!isDelete` のみ、Category グループごとに PointTotal 降順）。同点時は `RankingIdComparer`（種別→数字の数値認識、失敗時はOrdinalフォールバック）で決定的にする（Issue #34）。順位値は連番維持。
 
+- **失敗時は必ず `ErrLog` へ記録する（Issue #59）**: 入力・BasicOption・ExtOption の `AnalyzeRank` が false のとき、失敗段階と入力の `LastFailureDetail` を `ErrLog.Write` してから false を返す。従来は入力側が無言で false を返す経路があり、「エラーログを確認してください」と表示しても `nicorankerr.log` が作られなかった。catch も例外を記録した後に false を返す（旧実装は記録後に true を返し、例外時も成功扱いだった）。
+- **入力失敗のログ抑止フラグ**: コンストラクタの `suppressInputFailureLog`（既定 false）が true のときは、入力取得失敗時の `ErrLog` と汎用エラー表示を出さない。`TyukanAnalyze` の日次入力（当日404を前日までで続行する正常系）と先取り入力（失敗時は実日のみで続行）が、呼び出し側の案内と二重にならないようにするためである。
+
 ## Analyze/Input
 
 | クラス | 責務 |
 |---|---|
-| `InputBase` | 抽象基底。`AnalyzeDay` / `AnalyzeRank(out List<Ranking>)` を規定 |
-| `JsonReaderBase` | 公式過去ランキング JSON 取得の基底。`file_name_list.json` → ジャンル別 JSON を `Config.ThreadMax` 並列でダウンロード → `Ranking` に変換 → `MergeRankingList` で重複 ID マージ。`CheckAnalyzeTime`（当日 1:00 前は集計不可判定）。404 と通信エラーを `LastFileListStatus`（`TxtDownloadStatus`）で区別し、200 かつ `[]` を `LastFileListWasEmpty` で「データなしマーカー」として保持する（Issue #53）。`TryDownloadText` はテスト差し替え用の virtual |
-| `JsonReaderWeekly` | 週刊用。JSON取得後に oldlog 配布の `ApiXML.db` を `ApiXmlCacheImporter` で取り込む（失敗時は本地継続。Issue #40） |
-| `JsonReaderDaily` / `Weekly` / `Monthly` / `Total` | 種別ごと。Weekly は直近の月曜まで遡る、Monthly は直近の1日まで |
+| `InputBase` | 抽象基底。`AnalyzeDay` / `AnalyzeRank(out List<Ranking>)` を規定。`LastFailureDetail`（Issue #59）に直近の失敗理由（URL・状態等）を具象入力が設定し、`RankingAnalyze` がログへ残す |
+| `JsonReaderBase` | 公式過去ランキング JSON 取得の基底。`file_name_list.json` → ジャンル別 JSON を `Config.ThreadMax` 並列でダウンロード → `Ranking` に変換 → `MergeRankingList` で重複 ID マージ。旧 `CheckAnalyzeTime` の時刻判定は撤去（Issue #59）。404 と通信エラーを `LastFileListStatus`（`TxtDownloadStatus`）で区別し、200 かつ `[]` を `LastFileListWasEmpty` で「データなしマーカー」として保持する（Issue #53）。取得失敗・JSON解析失敗・例外では `LastFailureDetail` に URL と状態を保持する（Issue #59）。`BuildJsonTargetURL(term, date)` と `URL_FILENAME` / `DownloadTimeoutMs` をチェッカーと共用。`TryDownloadText` はテスト差し替え用の virtual |
+| `OldlogAvailabilityChecker` | `file_name_list.json` の取得結果から更新状況を判定（Issue #59）。200 で正しい JSON 配列（`[]` 含む）は `Available`、404 は `NotPublished`、通信エラー・429・壊れた JSON は `Failed`（理由付き）。`CheckDaily` / `CheckWeekly` があり、`TryDownloadText` を差し替えてテストする。更新有無を時刻で推測しないための共通入口 |
+| `OldlogDateResolver`（static） | oldlog の更新有無に応じた日付決定の純粋関数（Issue #59）。`GetLatestMondayOnOrBefore`（直近月曜）/ `GetMondayBefore`（厳密に前の月曜）/ `NormalizeMondayBefore`（基準日を対象日より前の月曜へ正規化）/ `ResolveWeeklyTarget`（候補月曜が Available なら採用、NotPublished なら1週前を確認し、前週も NotPublished ならエラー、Failed はフォールバックせずエラー）。UI・週刊対象日・テストで共用 |
+| `JsonReaderWeekly` | 週刊用。`setAnalyzeDay` は月曜への正規化のみ（公開状況は `OldlogDateResolver` と oldlog の実ファイルで判定）。JSON取得後に oldlog 配布の `ApiXML.db` を `ApiXmlCacheImporter` で取り込む（失敗時は本地継続。Issue #40） |
+| `JsonReaderDaily` / `Weekly` / `Monthly` / `Total` | 種別ごと。Weekly は月曜まで、Monthly は1日まで正規化する（時刻判定なし。Issue #59） |
 | `SPAnalyze` | SP 用。動画 ID リスト（改行区切り）を読み込み Ranking リスト化。仮集計では `IEnumerable<string>` を受け取る ctor でID列を直接 Ranking 化する（Issue #54） |
 | `TagRankAnalyze` | タグ検索用。snapshot v2 ライブ検索でID列を生成（件数→5万判定→100件×直列→重複除去・ID順）。`LiveCounters`（ID→4数値）も保持しv2最新値モードの材料にする。差分は後段の SabunReader / TotalReader が行う |
-| `TyukanAnalyze` | 中間集計。`Dailylog.db` を使用。対象日リスト（メンテ日除外）を日別に `JsonReaderDaily` で集計し Dailylog に INSERT → 期間合計で中間ランキング生成。`UseRealtime`（画面の `chkTyukanRealtime`、既定 false）が ON のときだけ末尾実日の次日を `NvApiDailyReader` で先取りし、差分を Dailylog に書かず ID 単位でメモリ合算する（Issue #58）。`Dailylog` の実日行は過去日・当日を問わず既存行を使い回す |
+| `TyukanAnalyze` | 中間集計。`Dailylog.db` を使用。対象日リスト（メンテ日除外）を日別に `JsonReaderDaily` で集計し Dailylog に INSERT → 期間合計で中間ランキング生成。当日行が無く当日のデイリー JSON が 404 なら当日だけを実効対象日から除いて前日までで続行し、`Dailylog` には書かない（Issue #59。前日以前の失敗・通信エラー等は失敗）。`UseRealtime`（画面の `chkTyukanRealtime`、既定 false）が ON のときだけ末尾実日の次日を `NvApiDailyReader` で先取りし、差分を Dailylog に書かず ID 単位でメモリ合算する（Issue #58）。先取り日は当日を除いた後の末尾実日+1。`Dailylog` の実日行は過去日・当日を問わず既存行を使い回す |
 | `NvApiDailyReader` | 末尾実日の次日を先取りする nvapi 直接取得（`term=24h`）。ジャンル/定番/トレンドタグを並列 5・各カテゴリ最大 20 ページ取得し、`JsonReaderBase` と等価に `Ranking` 化する。`cookie.txt` があれば `user_session` 付与、なければ cookie なし（r18 は欠け、`StatusLog` に出す）。1 カテゴリでも失敗したら全体 false（呼び出し側は先取りを諦めて実日分で集計）。`FetchJson` はテスト差し替え用の virtual |
 
 ## Analyze/Official
@@ -66,7 +71,7 @@ AnalyzeRank():
 
 - `Open()` / `Close()`: LogOfficial を開閉（注入済みの開接続は再利用）
 - `EnsureMigrated()`（`IDbMigratable`）: RankingDate確保＋DBVersion確保＋Ver1でSoHistory・prune用索引・古いRanking削除・Movie廃止。集計開始時に司令塔から呼ばれる
-- `UpdateOfficialRankingDB()`: RankingDate の `Max(集計日)+1`（初期値 20190610）から今日までを日別に取得・登録。結果は `DailyRankingFetchResult` で4区分する（Issue #53）。daily を基準にし、daily が取れていない日は total 等にデータがあっても登録しない。`NoData`（daily の `file_name_list.json` が `[]`）はダイアログなしでメンテ日登録、`NotFound`（404）は当日ならスキップして続行・過去日なら確認ダイアログ、`Failed`（通信エラー・200だが0件）はメンテ日と誤認せず中断する。404 は `TxtDownLoad(retryOnNotFound: false)` で即断念する
+- `UpdateOfficialRankingDB()`: RankingDate の `Max(集計日)+1`（初期値 20190610）からカレンダー上の今日までを日別に取得・登録（時刻による打ち切りは撤去。Issue #59）。結果は `DailyRankingFetchResult` で4区分する（Issue #53）。daily を基準にし、daily が取れていない日は total 等にデータがあっても登録しない。`NoData`（daily の `file_name_list.json` が `[]`）はダイアログなしでメンテ日登録、`NotFound`（404）は当日ならスキップして続行・過去日なら確認ダイアログ、`Failed`（通信エラー・200だが0件）はメンテ日と誤認せず中断する。404 は `TxtDownLoad(retryOnNotFound: false)` で即断念する
 - `CheckMaintananceDay(DateTime)`: RankingDate でメンテ日判定
 - `CheckSoMovieNeedSabun(id, baseTime)`: 公式チャンネル動画（so）の差分取得判定。過去ランキング既出なら差分データ、なければ `ranking = null`（差分なし）。`Ranking` に見つからない場合は `SoHistory`（消えた行のうち最新の差分元）を基準日以前の行に限って参照し、それもなければ新着扱いとする。`SoHistory` 表自体がない旧DBでも新着扱いで正常終了する。DB 非オープン・例外時は false
 - `GetRankingSabunDataLogOfficial(id, baseTime, baseTime2)`: 過去ログから差分候補を取得（7日間に無ければ baseTime 以降の最古データを採用）
@@ -162,7 +167,7 @@ AnalyzeRank():
 | `IDbMigratable` | 集計開始時のDB更新確認IF（`TargetDb` / `EnsureMigrated()`。実処理は各DB担当クラスが持つ。Issue #28） |
 | `DbMigrationCoordinator` | 集計開始時の更新指示の司令塔（`EnsureAllAtAnalyzeStart()`。失敗時は中断。具象には依存しない。Issue #28） |
 | `DbOptimizer`（static） | 手動DB最適化の実行本体（Issue #32・壁打ちコメント準拠）。`GetDefaultTargets()`（4DB・UI表示順）/ `Optimize(dbPath[, today])`（不在はスキップ・DBごとにDROP→DELETE→VACUUM・削除行数＋実行前後サイズ付き結果）/ `CutoffOneYearAgo()`（実行日起点の1年前yyyyMMdd）/ `FormatFileSize()`。ApiXML／Dailylogのパス定数も持つ |
-| `WeeklyGapChecker`（static） | 週刊集計の抜けチェック本体（Issue #45）。`GetExpectedMondays()`（直近月曜から週数分）/ `FindMissing()`（実績・メンテ除外で抜け判定。判定失敗は抜け側）/ `ExcludeTargetDay()`（自動警告用に対象日を除外）/ `ReadWeeklyDates()`（LastResult Weeklyの集計日一覧）/ `IsMaintenance()`（RankingDate判定）/ `Check()`（接続注入版とパス版。UIは名前付き引数で呼ぶ）/ `FormatMissing()`。通常13週（`DefaultLookbackWeeks`）・1年52週（`YearLookbackWeeks`）・週の日数は `DaysPerWeek` に定数化 |
+| `WeeklyGapChecker`（static） | 週刊集計の抜けチェック本体（Issue #45）。`GetExpectedMondays()`（直近月曜から週数分）/ `FindMissing()`（実績・メンテ除外で抜け判定。判定失敗は抜け側）/ `ExcludeTargetDay()`（自動警告用に対象日を除外）/ `ReadWeeklyDates()`（LastResult Weeklyの集計日一覧）/ `IsMaintenance()`（RankingDate判定）/ `Check()`（接続注入版とパス版。UIは名前付き引数で呼ぶ）/ `FormatMissing()`。通常13週（`DefaultLookbackWeeks`）・1年52週（`YearLookbackWeeks`）・週の日数は `DaysPerWeek` に定数化。UI は未公開の当日週を期待週に含めないよう、公開確認済みの直近対象日を `today` に渡す（Issue #59） |
 | `RetryPoller` | 「失敗したら一定間隔で再試行し、一定時間で打ち切る」制御（Issue #51）。`RetryInterval`=5分 / `Timeout`=1時間（定数）。`RunUntilSuccess(Func<bool>, Action<string>)` は初回即実行→失敗ごとに5分待機。予算は**このインスタンスで最初に失敗した時点**からで、呼び出し（ジャンル一覧／term）をまたいで共有する（oldlogの最悪2時間を避けるため）。`sleep`/`clock` はテスト用に差し替え可能。attempt の例外は捕捉せず呼び出し元へ伝播させる（取得失敗は false 契約。1時間リトライでバグを隠さないため）。`SnapShotVersionPoller` とは用途が違うため別クラス（待機値は同じ） |
 | `StatusLog` | 静的。`IStatusLogWriter` を注入するプラグイン方式（UI 側が実装を注入。未設定なら何も出さない）。ライブラリ層の進捗・状態通知・成否報告の唯一の表示経路（Issue #43。`--help` と受け手自体を除く） |
 | `ErrLog` | シングルトン。`nicorankerr.log` に追記（UTF8）。例外の詳細の記録先（Issue #43）。`Close()` で非 SilentMode ならキー入力待ちの表示のみ行う（入力待ち自体はしない） |

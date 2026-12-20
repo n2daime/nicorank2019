@@ -3,6 +3,7 @@ using nicorankLib.Analyze;
 using nicorankLib.Analyze.Input;
 using nicorankLib.Analyze.model;
 using nicorankLib.Common;
+using nicorankLib.Util;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -19,6 +20,9 @@ namespace UnitTest.nicorankLib.Analyze
         {
             private readonly List<Ranking> data;
             private DateTime day = new DateTime(2026, 9, 8);
+            public bool Result = true;
+            public bool ThrowOnAnalyze = false;
+            public string FailureDetailToSet;
 
             public StubInput(List<Ranking> data)
             {
@@ -27,8 +31,13 @@ namespace UnitTest.nicorankLib.Analyze
 
             public override bool AnalyzeRank(out List<Ranking> rakingList)
             {
-                rakingList = data;
-                return true;
+                LastFailureDetail = FailureDetailToSet;
+                if (ThrowOnAnalyze)
+                {
+                    throw new InvalidOperationException("テスト用の入力例外");
+                }
+                rakingList = Result ? data : new List<Ranking>();
+                return Result;
             }
 
             public override DateTime getAnalyzeDay()
@@ -194,6 +203,43 @@ namespace UnitTest.nicorankLib.Analyze
             Assert.AreEqual(1, byId["sm3"].RankCategory);
             Assert.AreEqual(2, byId["sm20"].RankCategory);
             Assert.AreEqual(3, byId["sm199"].RankCategory);
+        }
+
+        [TestMethod]
+        public void AnalyzeRank_InputFailure_ReturnsFalseAndKeepsReason()
+        {
+            // Issue #59: 入力失敗時は必ず false を返し、LastFailureDetail がログに使える状態で残る
+            var input = new StubInput(new List<Ranking>())
+            {
+                Result = false,
+                FailureDetailToSet = "file_name_list.json の取得に失敗しました（NotFound）",
+            };
+            var analyzer = new RankingAnalyze(input);
+
+            bool ok = analyzer.AnalyzeRank(out var rankingList);
+
+            Assert.IsFalse(ok);
+            Assert.IsNotNull(rankingList);
+            Assert.AreEqual("file_name_list.json の取得に失敗しました（NotFound）", input.LastFailureDetail);
+            Assert.IsTrue(ErrLog.GetInstance().IsWrite,
+                "入力失敗時に nicorankerr.log へ記録される（ログが作られない状態の回帰防止）");
+        }
+
+        [TestMethod]
+        public void AnalyzeRank_InputThrows_ReturnsFalse()
+        {
+            // 旧実装は catch でログを書いた後に true を返しており、例外時も成功扱いになっていた
+            var input = new StubInput(new List<Ranking>())
+            {
+                ThrowOnAnalyze = true,
+            };
+            var analyzer = new RankingAnalyze(input);
+
+            bool ok = analyzer.AnalyzeRank(out var rankingList);
+
+            Assert.IsFalse(ok);
+            Assert.IsNotNull(rankingList);
+            Assert.AreEqual(0, rankingList.Count);
         }
     }
 }

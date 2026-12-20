@@ -36,13 +36,27 @@ namespace nicorankLib.Analyze
         List<IExtOptionBase> ExtOptionList = null;
 
         /// <summary>
+        /// 入力取得失敗時の ErrLog 記録を呼び出し側が扱う場合に true にする（Issue #59）。
+        /// 中間集計の日次入力や先取り入力は失敗を自分で判定・案内するため、通常の失敗と区別して
+        /// 二重にエラーログを残さないようにする。
+        /// </summary>
+        private readonly bool _suppressInputFailureLog;
+
+        /// <summary>
         /// 
         /// </summary>
         /// <param name="input"></param>
-        /// <param name="baseTime"></param>
-        public RankingAnalyze(InputBase input, List<BasicOptionBase> optionList = null, List<IExtOptionBase> extOptionList = null)
+        /// <param name="optionList"></param>
+        /// <param name="extOptionList"></param>
+        /// <param name="suppressInputFailureLog">入力取得失敗の ErrLog 記録を呼び出し側に任せる場合 true</param>
+        public RankingAnalyze(
+            InputBase input,
+            List<BasicOptionBase> optionList = null,
+            List<IExtOptionBase> extOptionList = null,
+            bool suppressInputFailureLog = false)
         {
             Input = input;
+            _suppressInputFailureLog = suppressInputFailureLog;
             if (optionList == null)
             {
                 BaseOptionList = new List<BasicOptionBase>();
@@ -63,13 +77,24 @@ namespace nicorankLib.Analyze
 
         public bool AnalyzeRank(out List<Ranking> rankingList)
         {
-
+            rankingList = new List<Ranking>();
             try
             {
                 //基本となるランキングデータを取得する
                 if (!this.Input.AnalyzeRank(out rankingList))
                 {
-                    StatusLog.WriteLine($"\n集計中にエラーが発生しました。エラーログを確認してください。");
+                    // 失敗経路で ErrLog を書かない入力があると「エラーログを確認してください」と
+                    // 案内してもファイルが作られない（Issue #59）。入力が保持する詳細があれば添える。
+                    // ただし中間集計の日次入力・先取り入力は失敗を呼び出し側が判定して案内するため、
+                    // 期待されるフォールバック（当日404・先取り失敗）でエラーログやエラー表示を出さないよう抑止する。
+                    if (!_suppressInputFailureLog)
+                    {
+                        string inputName = this.Input?.GetType().Name ?? "(null)";
+                        string detail = this.Input?.LastFailureDetail;
+                        string reason = string.IsNullOrEmpty(detail) ? "詳細不明" : detail;
+                        ErrLog.GetInstance().Write($"入力データの取得に失敗しました（{inputName}）: {reason}");
+                        StatusLog.WriteLine($"\n集計中にエラーが発生しました。エラーログを確認してください。");
+                    }
                     return false;
                 }
 
@@ -77,6 +102,7 @@ namespace nicorankLib.Analyze
                 {
                     if (!Option.AnalyzeRank(ref rankingList))
                     {
+                        ErrLog.GetInstance().Write($"集計の前処理に失敗しました（{Option?.GetType().Name ?? "(null)"}）");
                         StatusLog.WriteLine($"\n集計中にエラーが発生しました。エラーログを確認してください。");
                         return false;
                     }
@@ -84,6 +110,8 @@ namespace nicorankLib.Analyze
 
                 if (!this.calcRanking(rankingList))
                 {
+                    // calcRanking 内の catch でも記録するが、失敗段階が分かるよう要約も残す
+                    ErrLog.GetInstance().Write("順位計算に失敗しました（RankingAnalyze::calcRanking）");
                     StatusLog.WriteLine($"\n順位の計算に失敗しました。エラーログを確認してください。");
                     return false;
                 }
@@ -96,6 +124,7 @@ namespace nicorankLib.Analyze
                 {
                     if (!Option.AnalyzeRank(rankingList))
                     {
+                        ErrLog.GetInstance().Write($"集計後の付加処理に失敗しました（{Option?.GetType().Name ?? "(null)"}）");
                         StatusLog.WriteLine($"\n集計中にエラーが発生しました。エラーログを確認してください。");
                         return false;
                     }
@@ -105,7 +134,10 @@ namespace nicorankLib.Analyze
             {
                 rankingList = new List<Ranking>();
                 var errLog = ErrLog.GetInstance();
+                errLog.Write("集計処理で例外が発生しました（RankingAnalyze::AnalyzeRank）");
                 errLog.Write(ex);
+                // 例外時に true を返すと、空の結果のまま成功扱いになって出力処理へ進むため false にする
+                return false;
             }
 
             return true;

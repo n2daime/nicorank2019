@@ -27,11 +27,8 @@ namespace nicorankLib.Analyze.Json
         /// <returns></returns>
         protected override string calcJsonTarget()
         {
-            string baseURL= Config.GetInstance().URL_JSON_TARGET;
-
-            // https://2daime.myds.me/old-ranking/{取得するランキングの種類}/{取得したい日付}
-            var targetURL = string.Format(baseURL, "daily", this.AnalyzeDay.ToString("yyyy-MM-dd"));
-            return targetURL;
+            // 書式は OldlogAvailabilityChecker と共通（Issue #59）
+            return JsonReaderBase.BuildJsonTargetURL("daily", this.AnalyzeDay);
         }
     }
 }

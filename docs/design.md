@@ -619,3 +619,25 @@
 - **cookie は任意化**：`cookie.txt` があれば `user_session` を付与して r18 まで取得し、なければ cookie なしで取得する（r18 は欠ける）。`meta.status=400`（セッション切れ）は即時リトライせず失敗とし、セッション切れの可能性を `StatusLog` に出す。400 を非 200 と一律に扱うと cookie 切れが静かに隠れて r18 の鮮度だけ失われるため区別する。
 - **テスト容易性のため `FetchJson` を `protected virtual` にする**：`JsonReaderBase.TryDownloadText` と同型で、スタブ差し替えにより HTTP なしで変換・カテゴリ構築・失敗判定を検証する。
 
+---
+
+## oldlog の更新有無による日付フォールバックとエラーログ保証（Issue #59・2026-12）
+
+### Context
+
+- 2026-12-21(月) 00:25 に中間集計を実行すると、まだ oldlog に無い当日 12/21 のデイリー JSON を取りに行って 404 で失敗し、さらにその失敗経路が `ErrLog.Write` を呼んでいなかったため「エラーログを確認してください」と表示されるのに `nicorankerr.log` が作られなかった。
+- 旧 `JsonReaderBase.CheckAnalyzeTime` は「当日 0:59 まで不可、1:00 以降は可」と時刻で公開済みを推測していた。もともと 1:00 判定だったのは昔 0:00〜1:00 に週間更新が行われていたためで、更新時刻が後ろへ遅れた結果ずれた。2:00 固定へ変えても、さらに遅れれば同じ問題が再発する（問題を先送りするだけ）。
+- 同じ時刻前提が、画面の集計日・先週基準日選択（`frmMain.SetEnableAnalyzeDay`）、`JsonReaderWeekly` / `JsonReaderMonthly` の日付調整、`RankingHistory.checkNeedUpdateOfficialRankingDB`、週刊抜けチェックの `today` にも波及していた。
+
+### Decisions
+
+- **更新有無は `file_name_list.json` の HTTP 結果で判定し、時刻の閾値を持たない**：`OldlogAvailabilityChecker` を新設し、200 で正しい JSON 配列（`[]` のデータなしマーカーを含む）を Available、404 を NotPublished、通信エラー・429・壊れた JSON を Failed とする。404 は「まだ更新されていない」正常系、Failed は確認不能として区別する。`CheckAnalyzeTime` と時刻に依存するループは撤去した。固定時刻を別の値に変える案を採らない理由は、公開時刻の遅れが今回の原因であり、固定値では再発するためである。
+- **フォールバックは1段だけ・二重404は止める**：未公開の当日・当月曜は前日・前週へ1段戻す。前日・前週も 404 の場合は、ニコ動の長期メンテナンスなら oldlog が `200 []` を置く仕様であることから oldlog 側の異常と判断し、さらに遡らず失敗にして `ErrLog` に日付・URL・状態を記録する。何日も遡ると欠けを隠してしまうためである。通信エラー等は未公開ではないのでフォールバックしない。
+- **中間集計は当日404だけを実効対象日から除く**：`TyukanAnalyze.calcDailyRank` は成功・当日未更新スキップ・失敗の3区分を返す。当日行が `Dailylog` に無く当日 404 のときは `Dailylog` に何も書かず、`StatusLog` に案内を出してスキップし、前日までで続行する。スキップした日は `targetDateList` から除くため、リアルタイム集計 ON の先取り日は「末尾の実効実日 + 1日」になり、従来の先取り処理がそのまま機能する。過去日・前日分の失敗や0日は失敗にする。
+- **入力失敗のログを `RankingAnalyze` で保証する**：`InputBase.LastFailureDetail` を追加し、`JsonReaderBase` が URL と `TxtDownloadStatus` 等を設定する。`RankingAnalyze` は入力・前処理・後処理の false 経路で段階と詳細を `ErrLog.Write` してから false を返し、catch も記録後に false を返す（旧実装は catch 後に true を返していた）。一方、中間集計の日次入力と先取り入力は失敗を呼び出し側が判定・案内するため、`suppressInputFailureLog` で入力失敗時のログとエラー表示を抑止する。当日404のスキップや先取り失敗をエラー扱いにしないためである。
+- **週間の対象日は実ファイルで解決する**：`OldlogDateResolver` の純粋関数で、候補月曜が 404 なら前週へ1段フォールバックする。画面は週間モード選択時と集計押下時に非同期で確認し、自動選択中は更新後に当月曜へ追従、手動選択した過去月曜は尊重する。確認不能時はモード選択時はログのみ、集計押下時はダイアログで中断する。旧1:00判定の代わりに時刻で判断しないため、画面を開いたまま更新をまたいでも押下時に当月曜へ切り替わる。
+- **先週基準日は曜日と日付だけで正規化する**：中間集計の既定はカレンダー上の今日より厳密に前の直近月曜。ピッカーは日付のみで正規化し、`DateTime.Now` と日付のみ `DateTime.Today` の比較混在をなくした。自動選択の基準日は対象月曜の前週に連動し、手動指定は対象日より前へ正規化する。
+- **公式DB更新・週刊抜けチェックも時刻依存を外す**：`RankingHistory.checkNeedUpdateOfficialRankingDB` の時刻打ち切りを撤去し、カレンダー上の今日までを対象にして当日404は既存の defer で次回再取得する。週刊抜けチェックは公開確認済みの対象月曜を `today` として渡し、未公開の当日週を期待週に含めない。
+- **SP・タグ検索・Snapshot・DB最適化は変更しない**：oldlog の更新時刻に依存しないため、日付の意味をずらさない。
+- **テスト容易性のため日付・取得状態を差し替え可能にする**：`OldlogAvailabilityChecker.TryDownloadText`、`TyukanAnalyze.GetCalendarToday`、`OldlogDateResolver` の純粋関数、`InputBase.LastFailureDetail` により、月曜未明の404や二重404を HTTP なしで決定的に検証する。実機での月曜切り替わり確認は 2026-12-28 の 02:00 前後に行い、それまでは feature ブランチで保持してマージしない。
+

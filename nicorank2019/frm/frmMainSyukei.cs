@@ -1,4 +1,5 @@
 ﻿using nicorank2019.frm;
+using nicorankLib.Analyze.Json;
 using nicorankLib.Analyze.model;
 using nicorankLib.Analyze.Official;
 using nicorankLib.Common;
@@ -36,8 +37,10 @@ namespace nicorank2019.frm
             {
                 this.dtPAnalyzeDay.Enabled = false;
                 this.dtPLastweekDay.Enabled = true;
-                this.dtPLastweekDay.Value = DateTime.Today;
-
+                // 中間集計の先週基準日はカレンダー上の今日より前の直近月曜。
+                // 当日分の更新有無で日付を変えずに済む（月曜未明でも前週の月曜になる。Issue #59）
+                SetAnalyzeDayPickerSilently(dtPLastweekDay, OldlogDateResolver.GetMondayBefore(DateTime.Today));
+                _weeklyBaseManual = false;
             }
             else if (rbSP.Checked)
             {
@@ -61,9 +64,102 @@ namespace nicorank2019.frm
 
             SetEnableAnalyzeDay();
 
+            // 週刊は選択時に実際の公開状況を確認し、未更新なら前週へフォールバックする（Issue #59）。
+            // UIスレッドをブロックしないよう非同期で行い、結果は await 復帰後に UI スレッドで反映する。
+            if (rbWeekly.Checked)
+            {
+                _ = RefreshWeeklyTargetAsync(forExecution: false);
+            }
+
             // モード切替で中間になった場合は画像DLを無効化する（Issue #56）。
             UpdateImageDownloadButtons();
 
+        }
+
+        /// <summary>
+        /// 週間ランキングの公開状況を確認し、集計日と先週基準日を更新する（Issue #59）。
+        /// 自動選択中はカレンダー上の今日以前の直近月曜、手動選択中は選択中の月曜を候補にし、
+        /// file_name_list.json が 404 なら1週前へフォールバックする。
+        /// </summary>
+        /// <param name="forExecution">集計ボタン押下時なら true。確認不能時にダイアログを出して中断する</param>
+        /// <returns>集計を続行してよければ true</returns>
+        private async Task<bool> RefreshWeeklyTargetAsync(bool forExecution)
+        {
+            if (!rbWeekly.Checked)
+            {
+                return true;
+            }
+
+            int version = ++_weeklyDateResolveVersion;
+            DateTime candidateDate = _weeklyTargetManual ? dtPAnalyzeDay.Value.Date : DateTime.Today;
+            if (forExecution)
+            {
+                StatusLog.WriteLine("週間ランキングの更新状況を確認しています...");
+            }
+
+            WeeklyTargetResolution resolution;
+            try
+            {
+                resolution = await Task.Run(() =>
+                    OldlogDateResolver.ResolveWeeklyTarget(
+                        candidateDate,
+                        d => new OldlogAvailabilityChecker().CheckWeekly(d)));
+            }
+            catch (Exception ex)
+            {
+                resolution = new WeeklyTargetResolution
+                {
+                    Success = false,
+                    ErrorDetail = $"更新確認で例外が発生しました（{ex.Message}）",
+                };
+            }
+
+            if (version != _weeklyDateResolveVersion)
+            {
+                // 新しい確認に置き換えられた。集計実行側は新しい方に任せて中断する
+                return !forExecution;
+            }
+            if (IsDisposed || Disposing || !rbWeekly.Checked)
+            {
+                return true;
+            }
+            if (!resolution.Success)
+            {
+                string message = "週間ランキングの更新状況を確認できませんでした: " + resolution.ErrorDetail;
+                StatusLog.WriteLine(message);
+                if (forExecution)
+                {
+                    ErrLog.GetInstance().Write(message);
+                    MessageBox.Show(
+                        message + "\n時間をおいて再実行してください。",
+                        "週間ランキング確認エラー",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning);
+                    return false;
+                }
+                // モード選択時の確認失敗ではモーダルを出さず、押下時に再確認する
+                return true;
+            }
+
+            if (forExecution && resolution.FellBack)
+            {
+                StatusLog.WriteLine(resolution.Message);
+            }
+            ApplyWeeklyTarget(resolution.TargetDay);
+            return true;
+        }
+
+        /// <summary>
+        /// 解決した週間集計日に日付ピッカーを合わせる。
+        /// 先週基準日は手動指定が無ければ「対象月曜の前の月曜」に連動させ、手動指定時も対象日より前へ正規化する。
+        /// </summary>
+        private void ApplyWeeklyTarget(DateTime targetDay)
+        {
+            DateTime baseDay = _weeklyBaseManual
+                ? OldlogDateResolver.NormalizeMondayBefore(dtPLastweekDay.Value, targetDay)
+                : OldlogDateResolver.GetMondayBefore(targetDay);
+            SetAnalyzeDayPickerSilently(dtPAnalyzeDay, targetDay);
+            SetAnalyzeDayPickerSilently(dtPLastweekDay, baseDay);
         }
 
         /// <summary>
@@ -266,7 +362,11 @@ namespace nicorank2019.frm
                                 {
                                     returnVal = false;
                                 }
-                                StatusLog.WriteLine("集計成功");
+                                else
+                                {
+                                    // 失敗時は出力処理へ進まないため、成功ログも成功時だけ出す（Issue #59）
+                                    StatusLog.WriteLine("集計成功");
+                                }
                             }
                         }
                         history.Close();

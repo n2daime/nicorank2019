@@ -27,6 +27,15 @@ namespace nicorankLib.Analyze.Input
 
         protected ISQLiteCtrl _dbCtrlOverride;
 
+        /// <summary>デイリー集計1日分の結果区分。今日の未更新だけは通常の失敗と分ける</summary>
+        protected enum DailyRankResult
+        {
+            Success,
+            /// <summary>今日のデイリー JSON が404（まだ更新されていない）。この日だけ除いて続行する</summary>
+            SkippedNotPublishedToday,
+            Failed,
+        }
+
         /// <summary>
         /// 中間リアルタイム集計（末尾実日の次日を先取りして合算）を行うか。
         /// 画面のチェックボックスから渡される。既定は false（従来どおり実日分のみ）。
@@ -56,7 +65,7 @@ namespace nicorankLib.Analyze.Input
         {
             if (this.targetDateList.Count < 1)
             {
-                return DateTime.Today;
+                return GetCalendarToday();
             }
             else
             {
@@ -68,12 +77,20 @@ namespace nicorankLib.Analyze.Input
         {
             if (this.targetDateList.Count < 1)
             {
-                return DateTime.Today.AddDays(-7);
+                return GetCalendarToday().AddDays(-7);
             }
             else
             {
                 return this.targetDateList.First().AddDays(-1).Date;
             }            
+        }
+
+        /// <summary>
+        /// カレンダー上の今日。テストでは固定日付に差し替えて、当日404フォールバックを決定的に検証する。
+        /// </summary>
+        protected virtual DateTime GetCalendarToday()
+        {
+            return DateTime.Today;
         }
 
         /// <summary>
@@ -84,8 +101,10 @@ namespace nicorankLib.Analyze.Input
         public override bool AnalyzeRank(out List<Ranking> rakingList)
         {
             rakingList = null;
+            LastFailureDetail = null;
             if (targetDateList.Count < 1)
             {
+                LastFailureDetail = "集計期間にメンテナンス以外の有効な日がありません（0日間）";
                 StatusLog.WriteLine("\n集計期間に問題があります。メンテナンス以外の有効な日数が０日間です。集計できません");
 
                 return false;
@@ -97,16 +116,44 @@ namespace nicorankLib.Analyze.Input
             // Dailylog.db の削除を求める（Issue #58）。
             DeleteFutureDailylogRows();
 
+            var effectiveDateList = new List<DateTime>();
             foreach (var targetDate in targetDateList)
             {
                 StatusLog.WriteLine($"{targetDate.ToShortDateString()}のデイリーランキングを集計します...");
-                if (!calcDailyRank(targetDate))
+                var dailyResult = calcDailyRank(targetDate);
+                if (dailyResult == DailyRankResult.Failed)
                 {
+                    if (!string.IsNullOrEmpty(LastFailureDetail))
+                    {
+                        StatusLog.WriteLine(LastFailureDetail);
+                    }
                     StatusLog.WriteLine("\nデイリーランキング集計に失敗しました");
                     return false;
                 }
+                if (dailyResult == DailyRankResult.SkippedNotPublishedToday)
+                {
+                    // 当日分が未更新（404）のときは、前日までの既存データで続行する。
+                    // ここで止めると月曜未明など更新前に実行した場合に中間集計全体が失敗するため（Issue #59）。
+                    StatusLog.WriteLine(
+                        $"\n{targetDate.ToShortDateString()} のデイリーランキングはまだ更新されていないため、この日を除いて集計します"
+                        + $"（更新後の再実行で {targetDate:MM/dd} 分も取り込まれます）\n");
+                    continue;
+                }
+                effectiveDateList.Add(targetDate);
                 StatusLog.WriteLine("");
             }
+
+            if (effectiveDateList.Count < 1)
+            {
+                LastFailureDetail =
+                    $"集計対象のデイリーランキングがありません（未更新のため除外: {string.Join(", ", targetDateList.Select(d => d.ToString("yyyy/MM/dd")))}）";
+                StatusLog.WriteLine("\n" + LastFailureDetail);
+                return false;
+            }
+
+            // ここ以降（先取り日・期間合計）は実際に集計できた日だけを使う。
+            // 当日を未更新で除いた場合は末尾実日+1が先取り日になる（例: 実日12/20まで → 先取り12/21）。
+            targetDateList = effectiveDateList;
 
             // 先取り（リアルタイム集計がONのときだけ）: 末尾の実日（例: 12/19）の 2:00 時点以降
             // （実行時点まで）の窓を、翌日（例: 12/20）の差分として nvapi から直接取得する。
@@ -158,7 +205,8 @@ namespace nicorankLib.Analyze.Input
                     DateTime baseDay = CalcSabunBaseDay(pseudoDate, rankOfficial);
                     using (var dailyInput = new RankingAnalyze(
                         CreatePseudoInput(pseudoDate),
-                        new List<BasicOptionBase> { new SabunReader(baseDay) }))
+                        new List<BasicOptionBase> { new SabunReader(baseDay) },
+                        suppressInputFailureLog: true))
                     {
                         if (!dailyInput.AnalyzeRank(out deltaList))
                         {
@@ -227,7 +275,7 @@ namespace nicorankLib.Analyze.Input
                 using (var cmd = dbCtrl.Connection.CreateCommand())
                 {
                     cmd.CommandText = "DELETE FROM Dailylog WHERE 集計日 > @今日";
-                    cmd.Parameters.AddWithValue("@今日", DateConvert.Time2String(DateTime.Today, false));
+                    cmd.Parameters.AddWithValue("@今日", DateConvert.Time2String(GetCalendarToday(), false));
                     cmd.ExecuteNonQuery();
                 }
             }
@@ -291,6 +339,7 @@ namespace nicorankLib.Analyze.Input
                     if (!dbCtrl.Open(DATASOURCE))
                     {
                         //失敗
+                        LastFailureDetail = "中間ランキング集計で DB/Dailylog.db を開けませんでした";
                         return false;
                     }
                     using (var aCmd = dbCtrl.Connection.CreateCommand())
@@ -344,6 +393,7 @@ namespace nicorankLib.Analyze.Input
             }
             catch (Exception ex)
             {
+                LastFailureDetail = $"中間ランキング集計で例外が発生しました（{ex.Message}）";
                 ErrLog.GetInstance().Write(ex);
                 return false;
             }
@@ -355,9 +405,8 @@ namespace nicorankLib.Analyze.Input
         /// デイリーランキングを算出する
         /// </summary>
         /// <param name="targetDate"></param>
-        /// <param name="rakingDailyList"></param>
-        /// <returns></returns>
-        protected bool calcDailyRank(DateTime targetDate)
+        /// <returns>成功・今日未更新でスキップ・失敗の区分</returns>
+        protected DailyRankResult calcDailyRank(DateTime targetDate)
         {
             // 注入された接続は呼び出し側の所有物のため破棄しない。自前生成分のみ破棄する
             // （二重usingの外側をtry/finally化。内側のrankOfficialは自前生成のためusingのまま）
@@ -370,13 +419,15 @@ namespace nicorankLib.Analyze.Input
                     if (!rankOfficial.Open())
                     {
                         //失敗
-                        return false; ;
+                        LastFailureDetail = $"{targetDate:yyyy/MM/dd} のデイリーランキング集計で LogOfficial.db を開けませんでした";
+                        return DailyRankResult.Failed;
                     }
 
                     if (!dbCtrl.Open(DATASOURCE))
                     {
                         //失敗
-                        return false; ;
+                        LastFailureDetail = $"{targetDate:yyyy/MM/dd} のデイリーランキング集計で DB/Dailylog.db を開けませんでした";
+                        return DailyRankResult.Failed;
                     }
                     using (var aCmd = dbCtrl.Connection.CreateCommand())
                     {
@@ -396,7 +447,7 @@ namespace nicorankLib.Analyze.Input
                             if (reader.Read())
                             {
                                 //すでに集計済
-                                return true;
+                                return DailyRankResult.Success;
                             }
                         }
 
@@ -410,13 +461,29 @@ namespace nicorankLib.Analyze.Input
                         // 実日は従来の JsonReaderDaily を使う。
                         // SabunReader の基準日は targetDate の前日（メンテ日はさかのぼる）。
                         List<Ranking> rakingDailyList;
+                        InputBase dailyReader = CreateDailyInput(targetDate);
                         using (var dailyInput = new RankingAnalyze(
-                            CreateDailyInput(targetDate),
-                            new List<BasicOptionBase> { new SabunReader(BaseDay) }))
+                            dailyReader,
+                            new List<BasicOptionBase> { new SabunReader(BaseDay) },
+                            suppressInputFailureLog: true))
                         {
                             if (!dailyInput.AnalyzeRank(out rakingDailyList))
                             {
-                                return false;
+                                // 今日のデイリー JSON が404なら「まだ更新されていない」扱いにして前日までで続行する。
+                                // 昨日以前の404や通信エラー等は、欠けを黙って作らないよう従来どおり失敗にする（Issue #59）。
+                                var jsonReader = dailyReader as JsonReaderBase;
+                                if (targetDate.Date == GetCalendarToday().Date
+                                    && jsonReader != null
+                                    && jsonReader.LastFileListStatus == TxtDownloadStatus.NotFound)
+                                {
+                                    return DailyRankResult.SkippedNotPublishedToday;
+                                }
+
+                                string inputDetail = jsonReader != null && !string.IsNullOrEmpty(jsonReader.LastFailureDetail)
+                                    ? jsonReader.LastFailureDetail
+                                    : dailyReader.GetType().Name;
+                                LastFailureDetail = $"{targetDate:yyyy/MM/dd} のデイリーランキング取得に失敗しました（{inputDetail}）";
+                                return DailyRankResult.Failed;
                             }
                         }
                         try
@@ -514,11 +581,12 @@ namespace nicorankLib.Analyze.Input
                         }
                         catch (Exception ex)
                         {
+                            LastFailureDetail = $"{targetDate:yyyy/MM/dd} の Dailylog 登録で例外が発生しました（{ex.Message}）";
                             ErrLog.GetInstance().Write(ex);
                             aCmd.Transaction.Rollback();
                             // 書き込み失敗を成功として返すと、呼び出し側は実データが登録された前提で
                             // 中間集計に進んでしまう。失敗として扱えるよう false にする。
-                            return false;
+                            return DailyRankResult.Failed;
                         }
 
                     }
@@ -526,8 +594,9 @@ namespace nicorankLib.Analyze.Input
             }
             catch (Exception ex)
             {
+                LastFailureDetail = $"{targetDate:yyyy/MM/dd} のデイリーランキング集計で例外が発生しました（{ex.Message}）";
                 ErrLog.GetInstance().Write(ex);
-                return false;
+                return DailyRankResult.Failed;
             }
             finally
             {
@@ -536,7 +605,7 @@ namespace nicorankLib.Analyze.Input
                     dbCtrl.Dispose();
                 }
             }
-            return true;
+            return DailyRankResult.Success;
         }
 
         /// <summary>
@@ -550,39 +619,20 @@ namespace nicorankLib.Analyze.Input
             {
                 rankOfficial.Open();
 
-                //月曜日の0:00は実質日曜日のデータなので集計しない（ので+１日）
-                DateTime startDate = this.TargetStartDay.AddDays(1).Date;
+                // TargetStartDay の翌日から analyzeDay（呼び出し側はカレンダー上の今日）までを対象にする。
+                // 公開状況（当日未更新か）は時刻では判定せず、実際の取得結果の404で判断する（Issue #59）。
+                DateTime startDate = this.TargetStartDay.Date.AddDays(1);
+                DateTime endDate = analyzeDay.Date;
 
-                // 火曜日を見つけるまでループ
-                while (true)
+                for (DateTime day = endDate; day >= startDate; day = day.AddDays(-1))
                 {
-                    if (analyzeDay.Date <= startDate)
+                    if (!rankOfficial.CheckMaintananceDay(day))
                     {
-                        if (!JsonReaderBase.CheckAnalyzeTime(analyzeDay))
-                        {
-                            //当日の0:30 前＝まだ集計されていない可能性がある
-                        }
-                        else
-                        {
-                            //集計日確定
-                            if (!rankOfficial.CheckMaintananceDay(analyzeDay))
-                            {
-                                //メンテナンス中以外であれば集計する
-                                targetDateList.Add(analyzeDay.Date);
-                            }
-                            break;
-                        }
+                        targetDateList.Add(day);
                     }
-                    //集計日確定
-                    if (!rankOfficial.CheckMaintananceDay(analyzeDay))
-                    {
-                        //メンテナンス中以外であれば集計する
-                        targetDateList.Add(analyzeDay.Date);
-                    }
-                    analyzeDay = analyzeDay.AddDays(-1);
                 }
             }
-            targetDateList = targetDateList.OrderBy(date => date.Date).ToList(); ;
+            targetDateList = targetDateList.OrderBy(date => date.Date).ToList();
         }
     }
 }

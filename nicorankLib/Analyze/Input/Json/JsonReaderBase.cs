@@ -19,7 +19,17 @@ namespace nicorankLib.Analyze.Json
     /// </summary>
     public abstract class JsonReaderBase : InputBase
     {
-        protected const string URL_FILENAME = @"file_name_list.json";
+        public const string URL_FILENAME = @"file_name_list.json";
+
+        /// <summary>
+        /// 過去ランキング JSON の基準 URL（term・yyyy-MM-dd を埋め込む）。
+        /// 各 Reader と更新チェッカーで書式をずらさないよう共通化する。
+        /// </summary>
+        public static string BuildJsonTargetURL(string term, DateTime targetDate)
+        {
+            string baseURL = Config.GetInstance().URL_JSON_TARGET;
+            return string.Format(baseURL, term, targetDate.ToString("yyyy-MM-dd"));
+        }
 
         /// <summary>
         /// 計算された集計日
@@ -58,22 +68,11 @@ namespace nicorankLib.Analyze.Json
         }
 
         /// <summary>
-        /// 集計可能な時刻かチェックする
+        /// 過去ランキング JSON 取得の応答ヘッダー待ち上限（ミリ秒）。
+        /// 静的ファイルなので短くてよい。無応答時に1回100秒待つのを避ける（Issue #53）。
+        /// 更新チェッカー（OldlogAvailabilityChecker）からも同じ値を使う。
         /// </summary>
-        /// <param name="dateTime"></param>
-        /// <returns></returns>
-        public static bool CheckAnalyzeTime(DateTime dateTime)
-        {
-            if (DateTime.Now.Date == dateTime.Date && DateTime.Now.Hour <= 0 && DateTime.Now.Minute < 60)
-            {//当日の1:00 前＝まだ集計されていない可能性がある
-
-                return false;
-            }
-            else
-            {
-                return true;
-            }
-        }
+        public const int DownloadTimeoutMs = 5 * 1000;
 
         /// <summary>
         /// 対象の過去ログURLを計算する
@@ -92,12 +91,6 @@ namespace nicorankLib.Analyze.Json
             return InternetUtil.TxtDownLoad(
                 url, out text, out status, retryOnNotFound: false, timeoutMs: DownloadTimeoutMs);
         }
-
-        /// <summary>
-        /// 過去ランキングJSON取得の応答ヘッダー待ち上限（ミリ秒）。
-        /// 静的ファイルなので短くてよい。無応答時に1回100秒待つのを避ける（Issue #53）。
-        /// </summary>
-        private const int DownloadTimeoutMs = 5 * 1000;
 
         /// <summary>
         /// マルチスレッド対応解析関数
@@ -182,6 +175,7 @@ namespace nicorankLib.Analyze.Json
             rankings = new List<Ranking>();
             LastFileListStatus = TxtDownloadStatus.Failed;
             LastFileListWasEmpty = false;
+            LastFailureDetail = null;
             try
             {
                 var config = Config.GetInstance();
@@ -196,15 +190,28 @@ namespace nicorankLib.Analyze.Json
                 {
                     //失敗。404 と通信エラーを呼び出し側が区別できるよう、理由を保持する（Issue #53）
                     LastFileListStatus = fileListStatus;
+                    // 呼び出し側（RankingAnalyze）が失敗理由をログへ残せるよう、URL と状態も保持する（Issue #59）
+                    LastFailureDetail = $"{fileURL} の取得に失敗しました（{fileListStatus}）";
                     return false;
                 }
 
                 //file_name_list.jsonの結果
-                RankGenreJson[] rankGenres = RankGenreJson.FromJson(fileListJsonText);
+                RankGenreJson[] rankGenres;
+                try
+                {
+                    rankGenres = RankGenreJson.FromJson(fileListJsonText);
+                }
+                catch (Exception ex)
+                {
+                    LastFileListStatus = TxtDownloadStatus.Failed;
+                    LastFailureDetail = $"{fileURL} の JSON を解析できませんでした（{ex.Message}）";
+                    return false;
+                }
                 if (rankGenres == null)
                 {
                     // [] ではなく空文字・壊れた JSON。データなしマーカーと誤認しないよう失敗扱いにする
                     LastFileListStatus = TxtDownloadStatus.Failed;
+                    LastFailureDetail = $"{fileURL} が空または不正な JSON です";
                     return false;
                 }
                 LastFileListStatus = TxtDownloadStatus.Success;
@@ -255,6 +262,7 @@ namespace nicorankLib.Analyze.Json
             {
                 rankings = null;
                 LastFileListStatus = TxtDownloadStatus.Failed;
+                LastFailureDetail = $"過去ランキング JSON の取得で例外が発生しました（{ex.Message}）";
                 ErrLog.GetInstance().Write(ex);
                 return false;
             }

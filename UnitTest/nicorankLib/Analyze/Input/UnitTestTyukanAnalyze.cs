@@ -5,6 +5,7 @@ using System.Linq;
 using Microsoft.Data.Sqlite;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using nicorankLib.Analyze.Input;
+using nicorankLib.Analyze.Json;
 using nicorankLib.Analyze.model;
 using nicorankLib.Util;
 using UnitTest.Helpers;
@@ -84,6 +85,9 @@ namespace UnitTest.nicorankLib.Analyze.Input
         {
             public InputBase PseudoInput;
             public InputBase DailyInput;
+            public Func<DateTime, InputBase> DailyInputFactory;
+            public DateTime? CalendarToday;
+            public DateTime? LastPseudoDate;
 
             public TestTyukanAnalyze(DateTime startDay, ISQLiteCtrl dbCtrl = null, bool useRealtime = false)
                 : base(startDay, dbCtrl, useRealtime)
@@ -95,14 +99,64 @@ namespace UnitTest.nicorankLib.Analyze.Input
                 targetDateList = dates.OrderBy(d => d.Date).ToList();
             }
 
+            public void RebuildTargetDates(DateTime analyzeDay)
+            {
+                setAnalyzeDay(analyzeDay);
+            }
+
+            public List<DateTime> TargetDates => targetDateList.ToList();
+
+            protected override DateTime GetCalendarToday()
+            {
+                return CalendarToday ?? base.GetCalendarToday();
+            }
+
             protected override InputBase CreatePseudoInput(DateTime pseudoDate)
             {
+                LastPseudoDate = pseudoDate;
                 return PseudoInput ?? base.CreatePseudoInput(pseudoDate);
             }
 
             protected override InputBase CreateDailyInput(DateTime targetDate)
             {
+                if (DailyInputFactory != null)
+                {
+                    return DailyInputFactory(targetDate);
+                }
                 return DailyInput ?? base.CreateDailyInput(targetDate);
+            }
+        }
+
+        /// <summary>
+        /// file_name_list.json の取得結果（404/通信エラー）を再現する日次入力。
+        /// JsonReaderBase を継承して実際の失敗状態保持（LastFileListStatus/LastFailureDetail）も通す。
+        /// </summary>
+        private class StubFileListReader : JsonReaderBase
+        {
+            private readonly TxtDownloadStatus _status;
+            private readonly bool _ok;
+
+            public StubFileListReader(DateTime analyzeDay, TxtDownloadStatus status, bool ok = false)
+                : base(analyzeDay)
+            {
+                _status = status;
+                _ok = ok;
+            }
+
+            protected override string calcJsonTarget()
+            {
+                return "https://example.invalid/daily/";
+            }
+
+            protected override bool TryDownloadText(string url, out string text, out TxtDownloadStatus status)
+            {
+                text = null;
+                status = _status;
+                return _ok;
+            }
+
+            public override void setAnalyzeDay(DateTime analyzeDay)
+            {
             }
         }
 
@@ -223,6 +277,22 @@ VALUES (@ID, @集計日, @再生数, @コメント数, @マイリスト数, @い
                     cmd.Parameters.AddWithValue("@コメント数", comment);
                     cmd.Parameters.AddWithValue("@マイリスト数", mylist);
                     cmd.Parameters.AddWithValue("@いいね数", like);
+                    cmd.ExecuteNonQuery();
+                }
+                db.Close();
+            }
+        }
+
+        private static void InsertRankingDate(string date, bool maintenance)
+        {
+            using (var db = new SQLiteCtrl())
+            {
+                Assert.IsTrue(db.Open(Path.Combine("DB", "LogOfficial.db")));
+                using (var cmd = db.Connection.CreateCommand())
+                {
+                    cmd.CommandText = @"INSERT OR REPLACE INTO RankingDate (集計日, メンテナンス) VALUES (@集計日, @メンテナンス)";
+                    cmd.Parameters.AddWithValue("@集計日", long.Parse(date));
+                    cmd.Parameters.AddWithValue("@メンテナンス", maintenance ? 1 : 0);
                     cmd.ExecuteNonQuery();
                 }
                 db.Close();
@@ -461,6 +531,164 @@ VALUES (@ID, @集計日, @再生数, @コメント数, @マイリスト数, @い
             Assert.AreEqual(1L, CountDailylogRows(todayKey));
             var sm1 = rankings.Single(r => r.ID == "sm1");
             Assert.AreEqual(500L, sm1.CountPlay);
+        }
+
+        [TestMethod]
+        public void AnalyzeRank_Today404_SkipsTodayAndAggregatesPreviousDay()
+        {
+            // Issue #59: 当日のデイリー JSON が 404（未更新）なら、当日を除いて前日までで成功する。
+            CreateDailylogDb();
+            CreateLogOfficialDb();
+            InsertDailylogRow("20261220", "sm1", 10, 1, 2, 3);
+            var today = new DateTime(2026, 12, 21);
+
+            var analyzer = new TestTyukanAnalyze(new DateTime(2026, 12, 14))
+            {
+                CalendarToday = today,
+                DailyInput = new StubFileListReader(today, TxtDownloadStatus.NotFound),
+            };
+            analyzer.SetTargetDates(new DateTime(2026, 12, 20), today);
+
+            bool ok = analyzer.AnalyzeRank(out var rankings);
+
+            Assert.IsTrue(ok);
+            Assert.IsNull(analyzer.LastFailureDetail);
+            var sm1 = rankings.Single(r => r.ID == "sm1");
+            Assert.AreEqual(10L, sm1.CountPlay);
+            Assert.AreEqual(0L, CountDailylogRows("20261221"), "未更新の当日は Dailylog に書かない");
+            Assert.AreEqual(1L, CountDailylogRows("20261220"));
+            Assert.IsTrue(_log.Lines.Any(l => l.Contains("まだ更新されていない") && l.Contains("この日を除いて集計します")));
+            Assert.IsFalse(_log.Lines.Any(l => l.Contains("デイリーランキング集計に失敗しました")));
+            Assert.IsFalse(File.Exists(Path.Combine(_workDir, "nicorankerr.log")),
+                "当日未更新は正常なフォールバックなのでエラーログを作らない");
+        }
+
+        [TestMethod]
+        public void AnalyzeRank_Today404_WithRealtime_PrefetchesTodayAsNextDay()
+        {
+            // 当日を除いた後の末尾実日は12/20。先取り日は12/21になり、12/20 2:00→実行時点の差分が合算される。
+            CreateDailylogDb();
+            CreateLogOfficialDb();
+            InsertDailylogRow("20261220", "sm1", 10, 1, 2, 3);
+            InsertLogOfficialRow("20261220", "sm1", 40, 0, 0, 0);
+            var today = new DateTime(2026, 12, 21);
+
+            var pseudoInput = new FactoryInput(() => new List<Ranking>
+            {
+                MakeRanking("sm1", new DateTime(2026, 11, 1), 100, 10, 20, 30)
+            });
+            var analyzer = new TestTyukanAnalyze(new DateTime(2026, 12, 14), null, useRealtime: true)
+            {
+                CalendarToday = today,
+                DailyInput = new StubFileListReader(today, TxtDownloadStatus.NotFound),
+                PseudoInput = pseudoInput,
+            };
+            analyzer.SetTargetDates(new DateTime(2026, 12, 20), today);
+
+            bool ok = analyzer.AnalyzeRank(out var rankings);
+
+            Assert.IsTrue(ok);
+            Assert.AreEqual(today, analyzer.LastPseudoDate, "スキップ後の先取り日は末尾実日+1（当日）");
+            var sm1 = rankings.Single(r => r.ID == "sm1");
+            Assert.AreEqual(70L, sm1.CountPlay);
+            Assert.AreEqual(11L, sm1.CountComment);
+            Assert.AreEqual(22L, sm1.CountMyList);
+            Assert.AreEqual(33L, sm1.CountLike);
+            Assert.AreEqual(0L, CountDailylogRows("20261221"));
+            Assert.IsTrue(_log.Lines.Any(l => l.Contains("まだ更新されていない")));
+        }
+
+        [TestMethod]
+        public void AnalyzeRank_TodayCommunicationFailure_DoesNotFallBack()
+        {
+            // 404 以外（通信エラー等）は更新有無を確認できないため、当日をスキップせず失敗にする
+            CreateDailylogDb();
+            CreateLogOfficialDb();
+            InsertDailylogRow("20261220", "sm1", 10, 1, 2, 3);
+            var today = new DateTime(2026, 12, 21);
+
+            var analyzer = new TestTyukanAnalyze(new DateTime(2026, 12, 14))
+            {
+                CalendarToday = today,
+                DailyInput = new StubFileListReader(today, TxtDownloadStatus.Failed),
+            };
+            analyzer.SetTargetDates(new DateTime(2026, 12, 20), today);
+
+            bool ok = analyzer.AnalyzeRank(out _);
+
+            Assert.IsFalse(ok);
+            StringAssert.Contains(analyzer.LastFailureDetail, "2026/12/21");
+            StringAssert.Contains(analyzer.LastFailureDetail, "Failed");
+            Assert.IsTrue(_log.Lines.Any(l => l.Contains("デイリーランキング集計に失敗しました")));
+            Assert.IsFalse(_log.Lines.Any(l => l.Contains("この日を除いて集計します")));
+        }
+
+        [TestMethod]
+        public void AnalyzeRank_PastDay404_FailsWithReason()
+        {
+            // 過去日（フォールバック先を含む）の404は、欠けを隠さず失敗にして理由を保持する
+            CreateDailylogDb();
+            CreateLogOfficialDb();
+            var today = new DateTime(2026, 12, 21);
+
+            var analyzer = new TestTyukanAnalyze(new DateTime(2026, 12, 14))
+            {
+                CalendarToday = today,
+                DailyInput = new StubFileListReader(new DateTime(2026, 12, 20), TxtDownloadStatus.NotFound),
+            };
+            analyzer.SetTargetDates(new DateTime(2026, 12, 20));
+
+            bool ok = analyzer.AnalyzeRank(out _);
+
+            Assert.IsFalse(ok);
+            StringAssert.Contains(analyzer.LastFailureDetail, "2026/12/20");
+            StringAssert.Contains(analyzer.LastFailureDetail, "NotFound");
+            Assert.IsFalse(_log.Lines.Any(l => l.Contains("この日を除いて集計します")));
+        }
+
+        [TestMethod]
+        public void AnalyzeRank_Today404_OnlyDay_FailsNoValidDays()
+        {
+            CreateDailylogDb();
+            CreateLogOfficialDb();
+            var today = new DateTime(2026, 12, 21);
+
+            var analyzer = new TestTyukanAnalyze(new DateTime(2026, 12, 14))
+            {
+                CalendarToday = today,
+                DailyInput = new StubFileListReader(today, TxtDownloadStatus.NotFound),
+            };
+            analyzer.SetTargetDates(today);
+
+            bool ok = analyzer.AnalyzeRank(out _);
+
+            Assert.IsFalse(ok);
+            StringAssert.Contains(analyzer.LastFailureDetail, "集計対象のデイリーランキングがありません");
+            StringAssert.Contains(analyzer.LastFailureDetail, "2026/12/21");
+        }
+
+        [TestMethod]
+        public void SetAnalyzeDay_TargetList_ExcludesMaintenanceWithoutTimeThreshold()
+        {
+            // 時刻に関係なく対象日を組み立て、メンテナンス日だけを除く（旧 CheckAnalyzeTime の誤用を撤去）
+            CreateDailylogDb();
+            CreateLogOfficialDb();
+            InsertRankingDate("20261218", maintenance: true);
+
+            var analyzer = new TestTyukanAnalyze(new DateTime(2026, 12, 14));
+            analyzer.RebuildTargetDates(new DateTime(2026, 12, 21));
+
+            CollectionAssert.AreEqual(
+                new[]
+                {
+                    new DateTime(2026, 12, 15),
+                    new DateTime(2026, 12, 16),
+                    new DateTime(2026, 12, 17),
+                    new DateTime(2026, 12, 19),
+                    new DateTime(2026, 12, 20),
+                    new DateTime(2026, 12, 21),
+                },
+                analyzer.TargetDates);
         }
     }
 }
