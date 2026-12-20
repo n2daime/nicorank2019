@@ -40,6 +40,9 @@ namespace nicorankLib.Analyze.Json
     /// oldlog の file_name_list.json を取得して、更新済み・未公開・確認不能を判定する。
     /// 404 は「まだ更新されていない」正常系、それ以外の失敗は確認不能として区別する
     /// （ニコ動の長期メンテナンスは oldlog が 200 と [] を置く仕様のため、404 とは意味が異なる）。
+    /// 注意: 前半の file_name_list.json 取得・JSON パース・空配列の扱いは JsonReaderBase.AnalyzeRank と
+    /// 同じ判定基準（200 かつ正しい配列、[] は Available）に揃えること。片方だけ変えると
+    /// UI の公開確認と実際の取得可否が食い違う。
     /// </summary>
     public class OldlogAvailabilityChecker
     {

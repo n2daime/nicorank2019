@@ -153,8 +153,8 @@ namespace nicorankLib.Analyze.Input
 
             // ここ以降（先取り日・期間合計）は実際に集計できた日だけを使う。
             // 当日を未更新で除いた場合は末尾実日+1が先取り日になる（例: 実日12/20まで → 先取り12/21）。
-            targetDateList = effectiveDateList;
-
+            // targetDateList フィールドは setAnalyzeDay の結果のまま残し、再呼び出し時の意味を変えないため
+            // 実効リストはローカル変数のまま引数で渡す。
             // 先取り（リアルタイム集計がONのときだけ）: 末尾の実日（例: 12/19）の 2:00 時点以降
             // （実行時点まで）の窓を、翌日（例: 12/20）の差分として nvapi から直接取得する。
             // 差分は Dailylog へは書かず、この後の calcTyukanRank の結果へメモリ上で合算する。
@@ -164,7 +164,7 @@ namespace nicorankLib.Analyze.Input
             List<Ranking> pseudoDeltaList = null;
             if (this.UseRealtime)
             {
-                DateTime pseudoDate = this.targetDateList.Last().AddDays(1).Date;
+                DateTime pseudoDate = effectiveDateList.Last().AddDays(1).Date;
                 if (!TryAnalyzePseudoDelta(pseudoDate, out pseudoDeltaList))
                 {
                     pseudoDeltaList = null;
@@ -173,7 +173,7 @@ namespace nicorankLib.Analyze.Input
             }
 
             StatusLog.WriteLine("\n中間ランキングを集計しています...");
-            if (!calcTyukanRank(out rakingList))
+            if (!calcTyukanRank(effectiveDateList, out rakingList))
             {
                 StatusLog.WriteLine("\n中間ランキング集計に失敗しました");
                 return false;
@@ -321,12 +321,12 @@ namespace nicorankLib.Analyze.Input
         }
 
         /// <summary>
-        /// デイリーランキングを算出する
+        /// 中間ランキング（期間合計）を算出する
         /// </summary>
-        /// <param name="targetDate"></param>
-        /// <param name="rakingDailyList"></param>
+        /// <param name="targetDates">実際に集計できた対象日（当日未更新で除いた日は含まない）</param>
+        /// <param name="rakingList"></param>
         /// <returns></returns>
-        protected bool calcTyukanRank(out List<Ranking> rakingList)
+        protected bool calcTyukanRank(List<DateTime> targetDates, out List<Ranking> rakingList)
         {
             rakingList = new List<Ranking>();
             try
@@ -355,8 +355,8 @@ namespace nicorankLib.Analyze.Input
                             GROUP BY ID";
                         aCmd.Parameters.Clear();
 
-                        DateTime startDate = this.targetDateList.First();
-                        DateTime endDate = this.targetDateList.Last();
+                        DateTime startDate = targetDates.First();
+                        DateTime endDate = targetDates.Last();
 
                         aCmd.Parameters.AddWithValue("@集計開始日", DateConvert.Time2String(startDate, false));
                         aCmd.Parameters.AddWithValue("@集計終了日", DateConvert.Time2String(endDate, false));

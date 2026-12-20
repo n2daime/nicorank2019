@@ -157,16 +157,18 @@ namespace nicorank2019.frm
             // チェック中も実行系ボタンを止め、連打による二重起動を防ぐ。
             if (rbWeekly.Checked)
             {
-                // 集計押下時にも公開状況を確認し直す。アプリを開いたまま月曜の更新をまたいだ場合も
-                // 当月曜へ切り替わるようにするため（Issue #59）。確認不能なら集計を開始しない。
-                if (!await RefreshWeeklyTargetAsync(forExecution: true))
-                {
-                    return;
-                }
-                DateTime targetDay = dtPAnalyzeDay.Value.Date;
+                // 確認・抜けチェックの await 中も実行系とタブを止め、最適化・画像DL・モード切替との
+                // 並行実行を防ぐ。集計押下時にも公開状況を確認し直し、アプリを開いたまま月曜の
+                // 更新をまたいだ場合も当月曜へ切り替わるようにする（Issue #59）。
                 SetVacuumRunning(true);
+                tabPageOut.Enabled = false;
                 try
                 {
+                    if (!await RefreshWeeklyTargetAsync(forExecution: true))
+                    {
+                        return;
+                    }
+                    DateTime targetDay = dtPAnalyzeDay.Value.Date;
                     if (!await CheckWeeklyGapBeforeAnalyzeAsync(targetDay))
                     {
                         return;
@@ -175,6 +177,7 @@ namespace nicorank2019.frm
                 finally
                 {
                     SetVacuumRunning(false);
+                    tabPageOut.Enabled = !_vacuumRunning;
                 }
             }
             _tagExecuteContext = null;

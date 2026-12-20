@@ -117,11 +117,20 @@ namespace nicorank2019.frm
             if (version != _weeklyDateResolveVersion)
             {
                 // 新しい確認に置き換えられた。集計実行側は新しい方に任せて中断する
+                if (forExecution)
+                {
+                    StatusLog.WriteLine("週間ランキングの更新確認が別の確認に置き換えられたため、集計を中断しました。再実行してください。");
+                }
                 return !forExecution;
             }
-            if (IsDisposed || Disposing || !rbWeekly.Checked)
+            if (IsDisposed || Disposing)
             {
                 return true;
+            }
+            if (!rbWeekly.Checked)
+            {
+                // 実行中にモードが変わっていたら、週間以外のモードで続行させない
+                return !forExecution;
             }
             if (!resolution.Success)
             {
@@ -141,9 +150,17 @@ namespace nicorank2019.frm
                 return true;
             }
 
-            if (forExecution && resolution.FellBack)
+            if (resolution.FellBack)
             {
+                // モード選択時も日付が前週へ変わる理由を残す（実行時は集計前の確認案内として出す）
                 StatusLog.WriteLine(resolution.Message);
+                if (_weeklyTargetManual)
+                {
+                    // 手動選択した月曜が未公開で前週へ書き換わった場合は、公開後の再実行で
+                    // 当月曜へ自動追従できるよう自動選択へ戻す。公開済みの過去週を選んだ場合は
+                    // FellBack にならないため手動選択のまま尊重される。
+                    _weeklyTargetManual = false;
+                }
             }
             ApplyWeeklyTarget(resolution.TargetDay);
             return true;
