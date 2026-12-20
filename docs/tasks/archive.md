@@ -983,4 +983,48 @@
   - NAS実機検証（2026-12-04 20:33〜21:48 JST）: `/volume1/Temp/nicorank_SnapShot` を `nicorank_SnapShot_bak_20261204_203244` へ全量バックアップ後、`nicorankLib.dll` と `nicorank_SnapShot.Cli.dll` の2ファイルのみ配置（SHA256一致。deps/runtimeconfig/SQLiteネイティブは同一のため未変更）。`flock` で `snapshot.lock` を保持し、定期タスクとの二重実行を防止。`Snapshot version: last_modified=2026-12-04T06:46:21+09:00（更新済み）` を確認後、全期間を取得。終了コード0、`LogSnapshot_20261204.db` は419MB・9,068,832行・DBVersion 20261204/1.0.1.0・`integrity_check ok`・低再生1,035,764行。`nicorankerr.log` なし、429・無限ループなし。取得時間は約75分で、4並列＋重複取得の旧実装と同等以上だった。テスト用スクリプト・ログは `/volume1/Temp/nicorank_SnapShot_t057_test_20261204/` へ退避した
 - **残課題**: GitHubへのプッシュはユーザー指示待ち。NASの次回定期タスク（週1/月1）では新しい2 DLLが使われる。`ApiXML.db` 破損の再発時は別Issueでキャッシュ更新経路を調査する。タグ検索の件数二重取得（`CheckTagCountAsync` と `AnalyzeRank`）の解消は今回のスコープ外
 
+---
+
+## 2026-12-04 リリース v20261204_nicorank
+
+- **タグ**: `v20261204_nicorank`（main HEAD `7457826` を指す。`git rev-parse "v20261204_nicorank^{commit}"` で確認）
+- **GitHub Release**: https://github.com/n2daime/nicorank2019/releases/tag/v20261204_nicorank
+- **含まれる変更**: #57（Snapshot API v2の429対応と直列化）
+- **成果物**:
+  - `nicorank2019.zip`（16,085,354 bytes / sha256 `A966544B056E42E630310A3CDB40C31E9BE3D53565D2508FF80008BA4C1D2FC8`）
+  - `nicorank_SnapShot.zip`（16,429,243 bytes / sha256 `3D495F64684EC8163F1A1E5BD198AB46F42B9BC78F80CCB0E538FB57EFAF31DA`）
+  - `nicorank_oldlog.zip`（6,044,569 bytes / sha256 `6797C958C8932F33B5075B7BEF60A8256FC739C44010184DF72F0618F9A4CB67`。今回の変更なしだが配布物統一のため同梱）
+- **版数**: `nicorank2019.exe` = 2026.12.4.0（`version.json` の `2026.12.04` と対応）
+- **検証**:
+  - `dotnet test UnitTest/UnitTest.csproj` 458件 PASS（EXIT 0）、`dotnet build nicorank2019.sln -c Release` 成功（EXIT 0）
+  - `bin/Release/lib` に4 DLL + `lib/runtimes/win-{x64,x86,arm}/native/e_sqlite3.dll` の3件、`nicorank2019.exe.config` / `nicorank_SnapShot.exe.config` に `loadFromRemoteSources`、`bin/Release/nicorank.xml` と `依存ファイル/nicorank.xml` の SHA256 一致（`14A5D06F95706BCEDEF4CA6E50E9E3FB5EE65C20BF39BC1B92192BCBA57F3E95`）
+  - zip はホワイトリスト方式で作成し、DB・設定本体・pdb・Output等が含まれないことをエントリ一覧で確認。`nicorank.xml.org` のハッシュ一致、`nicorank2019.exe` の版数 `2026.12.4.0` を確認
+  - ユーザー実行確認: タグ検索278件成功、NAS実機で全期間取得（終了コード0・9,068,832行・integrity ok・約75分）
+- **version.json**: `tools/make-version.ps1` で生成（sha256 `a966544b056e42e630310a3cdb40c31e9be3d53565d2508ff80008ba4c1d2fc8`、size 16,085,354、url は添付asset）。生成物は `releases/v20261204/version.json`。NAS の `https://2daime.myds.me/nicorank/update/version.json` へ 2026-12-04 に配置済み。HTTP 200・ローカル生成物と SHA256 一致（`0FC43997BC5DE40727B74504B38E2A7B4803C8FCC7AF8021E5D0A7A9897BF58B`）、asset URL は最終 200・Content-Length 16,085,354 を確認。自動更新の通知が有効になった
+- **同期**: `main` → `develop` を `--no-ff` でバックマージ（`22d8466`）。本エントリ追記により develop が1件先行（前回リリースと同様）。develop の push はユーザー指示待ち
+- **注意**: スナップショット取得は直列化のため時間がかかる。NAS本取得中は同一公開IPでタグ検索を同時実行しない。`ApiXML.db` 破損が再発した場合は別Issueで調査する
+- **残課題**: なし（`version.json` のNAS配置・公開確認済み）
+
+---
+
+## 2026-12-20 中間集計のリアルタイム集計（次日行先取り）と ON/OFF・メモリ合算（Issue #58）
+
+- **Issue／ブランチ**: #58 / `feature/t058-tyukan-nvapi-direct-daily` → `develop` に `--no-ff` でマージ（`693b9ce`）。マージ後に feature ブランチ削除
+- **背景**: 中間集計は oldlog の定期取得 JSON を待つため当日分の鮮度が上がらなかった。nvapi 直接取得（`NvApiDailyReader`）で末尾実日の次日（2:00→実行時点）を先取りできるようにした。試作確認とユーザー間の相談で、リアルタイム集計は常時必要な場面が少ないため画面のチェックボックス（`chkTyukanRealtime`）で ON/OFF し、既定は OFF（従来どおり実日分のみ）とした。また試作で、先取り疑似行を `Dailylog` の翌日日付に書くため当日行を毎回再取得する副作用（②）が見つかったため、先取り差分は `Dailylog` に書かず実日集計結果へメモリ合算する方式に変更し、当日行も既存行を使い回せるようにした。
+- **実施内容**:
+  - `NvApiDailyReader`: nvapi（`term=24h`）からジャンル/定番/トレンドタグを並列5・各最大20ページ取得。`cookie.txt` は exe 隣優先でカレント次点、あれば `user_session` で r18 まで取得、なければ cookie なしで r18 欠落を `StatusLog` に案内。cookie 状態（不在・読込失敗・内容不正・r18欠落）を別文で出し、検証は `AnalyzeRank` 冒頭の1回に集約。`HttpClient` は `AnalyzeRank` 中1つを共有し net48 の接続上限を並列度以上へ引き上げ。`meta.status=400` は即時打ち切り。1カテゴリでも失敗したら全体 false（トレンドタグ失敗のみ警告で続行）。
+  - `TyukanAnalyze`: `UseRealtime`（既定 false）が ON のときだけ `TryAnalyzePseudoDelta` で差分を取得し、`calcTyukanRank` の実日集計結果へ ID 単位でメモリ合算（既存 ID は4数値加算、先取りのみ ID は `PointCalcReset` 後に追加、実日側メタ情報を維持）。OFF は `NvApiDailyReader` を生成せず cookie 確認・API アクセスもしない。失敗時は「先取り分の取得に失敗したため、実日分のみで中間集計します」で実日のみ続行。疑似行の登録・削除（`isPseudo`・`DeleteDailylogRows`）を廃止し、`calcDailyRank` は過去日・当日を問わず既存行を使い回す。INSERT トランザクションの catch は `return false` を維持。未来日付の `Dailylog` 行は開始時に自動削除。
+  - UI: `frmMain.Designer.cs` の集計方法 `groupBox1` に `chkTyukanRealtime`（「中間リアルタイム集計を有効にする」）を追加。`SelectMode` で中間モード時のみ有効、`btnAnalyze_Click` で UI スレッドが `_useTyukanRealtime` に退避し `ModeFactoryTyukan.SetUseRealtime` → `TyukanAnalyze` へ渡す。`nicorank.xml` には保存せず起動ごとに OFF。ユーザーが Designer で配置した際に 96DPI 再スケールで全体が700行差分になったため、元の120DPIレイアウトへ戻してチェックボックスのみ最小差分で追加した。
+  - テスト: `UnitTestTyukanAnalyze` 7件（ON成功のメモリ合算と疑似行非作成・先取りのみID追加、ON失敗の実日のみ続行、OFFで先取り未実行、過去日/当日の既存行再利用、当日行なしの取得登録、未来日付行の自動削除）。`UnitTestNvApiDailyReader` 12件（変換・ページング・400・cookie ファイル検証など）。
+  - ドキュメント: `specs.md` / `design.md` / `knowledge`（nicorankLib・apps・pitfalls 項目31/32・testing）/ `tasks.md` を更新。
+- **設計判断**:
+  - oldlog の `daily/today` を毎時更新して重複をなくす案（①）は、毎時のAPI負荷（1回約823リクエストの24倍）・部分取得の完全性・原子的公開・更新時刻管理の設計が必要で、リアルタイム集計が既定 OFF で利用頻度が低いため今回は見送り、直接取得を残した（将来利用が増えたら再検討）。
+  - ②は別テーブル・番兵日付・フラグ列ではなくメモリ合算を採用。スキーマ変更・削除処理・日付衝突が不要で、`Dailylog` の利用者が `TyukanAnalyze` だけであるため実現しやすく、当日行の再利用（従来動作）をそのまま戻せる。
+- **検証**:
+  - `dotnet test UnitTest/UnitTest.csproj` 477件合格・0失敗（EXIT CODE=0）、`dotnet build nicorank2019/nicorank2019.csproj -c Release` SUCCESS（EXIT CODE=0）。
+  - reviewer レビュー: 初回は中1件（試作版の疑似行残存）・低2件。中は未来日付行の自動削除＋pitfalls 項目32の手動削除手順、低は `PointCalcReset` 追加と案内漏れの見送り（既存パイプライン共通挙動・0件差分は正常系のため）で対応。再レビューで必須指摘なし（任意低1件は手順案内でカバーし見送り）。
+  - ユーザー実行確認（2026-12-20）: 試作版の残存対策として DB最適化画面で `Dailylog.db` を全行削除（VACUUM）したうえで、新 UI の OFF 既定・ON（先取りあり）の両方を実行し、問題なしとの確認。
+- **注意**: 試作版（`1be1e29` 以前）を実行した環境は当日・過去日の疑似行が残り得る。`Dailylog` は再集計可能なキャッシュなので、新方式を初めて使う前に DB最適化で `Dailylog.db` を削除するか、pitfalls 項目32の DELETE を一度実行する。
+- **残課題**: GitHub へのプッシュはユーザー指示待ち。`develop → main` のリリースは別途指示時のみ。
+
 

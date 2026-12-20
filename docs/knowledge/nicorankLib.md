@@ -28,7 +28,7 @@ nicorankLib/
 |---|---|
 | `ModeFactoryBase` | 抽象基底。`AnalyzeRank()` は `RankingAnalyze.AnalyzeRank` を呼び結果を `RankingList` に格納。出力系は抽象メソッド（`CreateAnalyzer` / `CreateHistory` / `CreateOutputCSV` / `CreateNRMRank` 等）。`IDisposable`（保持する `RankingAnalyze` の破棄に委譲。`RankingList` は破棄しない。Issue #44） |
 | `ModeFactoryWeekly` | 週間集計。メンテ日は `RankingHistory.CheckMaintananceDay` で中間集計に代替。BasicOption: HiddenMovieDelete → SabunReader → LastRankReader → GenreInfoReader。ExtOption: FavoriteTagReader → UserInfoReader → TyokiHantei |
-| `ModeFactoryTyukan` | 中間集計。TyokiHantei = null、履歴DB登録なし。`CreateNRMRank1000` は固定 1000 位 |
+| `ModeFactoryTyukan` | 中間集計。TyokiHantei = null、履歴DB登録なし。`CreateNRMRank1000` は固定 1000 位。`SetUseRealtime` の値を `TyukanAnalyze` へ渡す（既定 false） |
 | `ModeFactroySP` | **ファイル名タイポは元コードのまま**。`ModeFactoryWeekly` 継承。4種の入力ファイルを `SetInputFile` で設定（analyzeDB / baseDB / movieList / 前回結果CSV）。`useKariSyukei`（省略時false）が真なら動画IDリストを使わず、`SPKariMovieListProvider` で基準日以降の週刊300位以内から候補IDを作る（0件・抽出失敗は中断。前回CSVは任意。Issue #54） |
 | `ModeFactoryTagRank` | タグ検索集計。`ModeFactoryWeekly` 継承・SP相当（履歴null・7種出力）。SnapshotDB時は `TagRankAnalyze`＋Base有無で `SnapShotSabunReader` / `TagRankTotalReader` を切替。v2最新値時（`Query.UseLiveCounter`）はDB不要で `TagRankLiveSabunReader` / `TagRankLiveTotalReader` を切替（集計日=実行日）。前回CSV・基準DBは任意 |
 
@@ -57,7 +57,8 @@ AnalyzeRank():
 | `JsonReaderDaily` / `Weekly` / `Monthly` / `Total` | 種別ごと。Weekly は直近の月曜まで遡る、Monthly は直近の1日まで |
 | `SPAnalyze` | SP 用。動画 ID リスト（改行区切り）を読み込み Ranking リスト化。仮集計では `IEnumerable<string>` を受け取る ctor でID列を直接 Ranking 化する（Issue #54） |
 | `TagRankAnalyze` | タグ検索用。snapshot v2 ライブ検索でID列を生成（件数→5万判定→100件×直列→重複除去・ID順）。`LiveCounters`（ID→4数値）も保持しv2最新値モードの材料にする。差分は後段の SabunReader / TotalReader が行う |
-| `TyukanAnalyze` | 中間集計。`Dailylog.db` を使用。対象日リスト（メンテ日除外）を日別に `JsonReaderDaily` + `SabunReader` で集計し Dailylog に INSERT → 期間合計で中間ランキング生成 |
+| `TyukanAnalyze` | 中間集計。`Dailylog.db` を使用。対象日リスト（メンテ日除外）を日別に `JsonReaderDaily` で集計し Dailylog に INSERT → 期間合計で中間ランキング生成。`UseRealtime`（画面の `chkTyukanRealtime`、既定 false）が ON のときだけ末尾実日の次日を `NvApiDailyReader` で先取りし、差分を Dailylog に書かず ID 単位でメモリ合算する（Issue #58）。`Dailylog` の実日行は過去日・当日を問わず既存行を使い回す |
+| `NvApiDailyReader` | 末尾実日の次日を先取りする nvapi 直接取得（`term=24h`）。ジャンル/定番/トレンドタグを並列 5・各カテゴリ最大 20 ページ取得し、`JsonReaderBase` と等価に `Ranking` 化する。`cookie.txt` があれば `user_session` 付与、なければ cookie なし（r18 は欠け、`StatusLog` に出す）。1 カテゴリでも失敗したら全体 false（呼び出し側は先取りを諦めて実日分で集計）。`FetchJson` はテスト差し替え用の virtual |
 
 ## Analyze/Official
 

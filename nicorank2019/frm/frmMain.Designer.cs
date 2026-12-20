@@ -161,6 +161,7 @@
             this.grpAppUpdate = new System.Windows.Forms.GroupBox();
             this.btnUpdateCheck = new System.Windows.Forms.Button();
             this.lblUpdateCheckStatus = new System.Windows.Forms.Label();
+            this.chkTyukanRealtime = new System.Windows.Forms.CheckBox();
             this.tabPageTag.SuspendLayout();
             this.grpDb.SuspendLayout();
             this.grpFilter.SuspendLayout();
@@ -1176,6 +1177,7 @@
             this.groupBox1.Controls.Add(this.dtPAnalyzeDay);
             this.groupBox1.Controls.Add(this.rbTyukan);
             this.groupBox1.Controls.Add(this.rbWeekly);
+            this.groupBox1.Controls.Add(this.chkTyukanRealtime);
             this.groupBox1.Location = new System.Drawing.Point(8, 25);
             this.groupBox1.Margin = new System.Windows.Forms.Padding(4);
             this.groupBox1.Name = "groupBox1";
@@ -1225,6 +1227,17 @@
             this.rbSP.Text = "SP";
             this.rbSP.UseVisualStyleBackColor = true;
             this.rbSP.CheckedChanged += new System.EventHandler(this.rbSP_CheckedChanged);
+            // 
+            // chkTyukanRealtime
+            // 
+            this.chkTyukanRealtime.AutoSize = true;
+            this.chkTyukanRealtime.Location = new System.Drawing.Point(300, 34);
+            this.chkTyukanRealtime.Margin = new System.Windows.Forms.Padding(4);
+            this.chkTyukanRealtime.Name = "chkTyukanRealtime";
+            this.chkTyukanRealtime.Size = new System.Drawing.Size(233, 19);
+            this.chkTyukanRealtime.TabIndex = 10;
+            this.chkTyukanRealtime.Text = "中間リアルタイム集計を有効にする";
+            this.chkTyukanRealtime.UseVisualStyleBackColor = true;
             // 
             // dtPAnalyzeDay
             // 
@@ -1890,6 +1903,7 @@
         private System.Windows.Forms.Button btnUpdateCheck;
         private System.Windows.Forms.Label lblUpdateCheckStatus;
         private System.Windows.Forms.CheckBox chkSPKariSyukei;
+        private System.Windows.Forms.CheckBox chkTyukanRealtime;
         private System.Windows.Forms.Label label23;
     }
 }
