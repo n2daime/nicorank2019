@@ -88,7 +88,7 @@ UnitTest/
 | `UnitTestImageFileNaming` | 8 | 動画 `{RankTotal}.jpg`・ユーザー `{UserID}.jpg`・チャンネル `ch` 接頭辞・UserID空・null・既存 `ResultImagegetMovieIcon`/`UserIcon` の GetDownLoadName と同値・`queue_UserIcon.irv` の `UserInfo.Num` 範囲フィルタ（上位＋カテゴリ1位）（.irv 回帰。Issue #56） |
 | `UnitTestImageDownloader` | 29 | 404フォールバック・403/429即見送り・5xxの規定回数再試行・全候補404・スキップ/上書き・削除URL/空URL・ED枠クランプ・進捗累計・0.2秒間隔・高画質ogp・視聴ページ403時の`.L`継続・一時ファイル後始末・UserID重複排除・チャンネル別ファイル・中断（開始前/1件後）・失敗種別（403/5xx）・キー付きURLの403/429/5xxからのCDNフォールバック・UserInfo範囲フィルタ（Issue #56） |
 | `UnitTestNvApiDailyReader` | 12 | nvapi 直接取得の変換（累積値・サムネイル優先・カテゴリ/タグ・全ジャンル除外）・カテゴリ構築・ページング・400即打ち切り・カテゴリ失敗・cookie コンテナ・cookie ファイルの不在/不正/正常の案内（Issue #58） |
-| `UnitTestTyukanAnalyze` | 6 | 中間集計の先取り（ON成功のメモリ合算と疑似行非作成・ON失敗の実日のみ続行・OFFで先取り未実行・過去日/当日の既存行再利用・当日行なしの取得登録。Issue #58） |
+| `UnitTestTyukanAnalyze` | 7 | 中間集計の先取り（ON成功のメモリ合算と疑似行非作成・ON失敗の実日のみ続行・OFFで先取り未実行・過去日/当日の既存行再利用・当日行なしの取得登録・未来日付行の自動削除。Issue #58） |
 
 ## テストパターン
 

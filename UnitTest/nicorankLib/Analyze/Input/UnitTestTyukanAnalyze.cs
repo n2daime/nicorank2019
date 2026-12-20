@@ -413,6 +413,31 @@ VALUES (@ID, @集計日, @再生数, @コメント数, @マイリスト数, @い
         }
 
         [TestMethod]
+        public void AnalyzeRank_RemovesFutureDatedDailylogRows()
+        {
+            // 旧試作版の疑似行は末尾実日の翌日付で Dailylog に残ることがあった。
+            // 実日は今日以前しか存在しないため、未来日付行は集計前に削除する。
+            CreateDailylogDb();
+            CreateLogOfficialDb();
+            InsertDailylogRow("20261201", "sm1", 10, 1, 2, 3);
+            string futureKey = DateConvert.Time2String(DateTime.Today.AddDays(1), false);
+            InsertDailylogRow(futureKey, "smGhost", 999);
+            Assert.AreEqual(1L, CountDailylogRows(futureKey));
+
+            var analyzer = new TestTyukanAnalyze(new DateTime(2026, 11, 25));
+            analyzer.SetTargetDates(new DateTime(2026, 12, 1));
+
+            bool ok = analyzer.AnalyzeRank(out var rankings);
+
+            Assert.IsTrue(ok);
+            Assert.AreEqual(0L, CountDailylogRows(futureKey), "未来日付の残骸行は削除される");
+            Assert.AreEqual(1L, CountDailylogRows("20261201"), "実日行は残る");
+            var sm1 = rankings.Single(r => r.ID == "sm1");
+            Assert.AreEqual(10L, sm1.CountPlay);
+            Assert.IsFalse(rankings.Any(r => r.ID == "smGhost"));
+        }
+
+        [TestMethod]
         public void AnalyzeRank_TodayRealDay_WhenMissing_FetchesAndInserts()
         {
             CreateDailylogDb();

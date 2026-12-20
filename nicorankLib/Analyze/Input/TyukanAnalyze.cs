@@ -91,6 +91,12 @@ namespace nicorankLib.Analyze.Input
                 return false;
             }
 
+            // 実日は今日以前しか存在しないため、今日より未来の日付行は異常値（旧試作版の
+            // 先取り疑似行の残骸など）として集計前に取り除く。当日・過去日に残った疑似行は
+            // 値だけでは実データと区別できないため、試作版利用者には pitfalls の案内で
+            // Dailylog.db の削除を求める（Issue #58）。
+            DeleteFutureDailylogRows();
+
             foreach (var targetDate in targetDateList)
             {
                 StatusLog.WriteLine($"{targetDate.ToShortDateString()}のデイリーランキングを集計します...");
@@ -194,8 +200,46 @@ namespace nicorankLib.Analyze.Input
                 }
                 else
                 {
+                    // 差分側 Ranking は内側の RankingAnalyze でポイント計算キャッシュが
+                    // 確定済み。追加後にカウントを変えない前提に依存しないよう破棄しておく。
+                    delta.PointCalcReset();
                     realList.Add(delta);
                     byId[delta.ID] = delta;
+                }
+            }
+        }
+
+        /// <summary>
+        /// 今日より未来の日付の Dailylog 行を削除する。実日は今日以前しか登録されないため、
+        /// 未来日付は旧試作版の疑似行残骸などの異常値になる。DB を開けない場合は後続の
+        /// calcDailyRank が失敗を返すため、ここでは何もしない。
+        /// </summary>
+        protected void DeleteFutureDailylogRows()
+        {
+            bool ownsDbCtrl = _dbCtrlOverride == null;
+            ISQLiteCtrl dbCtrl = _dbCtrlOverride ?? new SQLiteCtrl();
+            try
+            {
+                if (!dbCtrl.Open(DATASOURCE))
+                {
+                    return;
+                }
+                using (var cmd = dbCtrl.Connection.CreateCommand())
+                {
+                    cmd.CommandText = "DELETE FROM Dailylog WHERE 集計日 > @今日";
+                    cmd.Parameters.AddWithValue("@今日", DateConvert.Time2String(DateTime.Today, false));
+                    cmd.ExecuteNonQuery();
+                }
+            }
+            catch (Exception ex)
+            {
+                ErrLog.GetInstance().Write(ex);
+            }
+            finally
+            {
+                if (ownsDbCtrl)
+                {
+                    dbCtrl.Dispose();
                 }
             }
         }

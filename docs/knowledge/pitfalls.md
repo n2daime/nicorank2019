@@ -328,3 +328,8 @@
 - **csproj への `Compile` 登録忘れ**：`nicorankLib.csproj` は old-style のため、新規 `.cs` は `<Compile Include>` 追加が必須（忘れると `CS0246`）。
 - **cookie.txt は `user_session` の生値 1 行**：`CookieContainer` に `user_session` を入れ、Domain `.nicovideo.jp`・Path `/` で送る（フル Cookie 文字列ではない）。`DefaultRequestHeaders.Add("Cookie")` 方式だと net48 の `HttpClientHandler`（`UseCookies=true` 既定）が手動 Cookie ヘッダーをコンテナ内容で上書きし cookie が届かず r18 が欠ける。net8 の oldlog はヘッダー方式でも動くため、方式はランタイムごとに要確認。
 - **`EnsureSuccessStatusCode` 前提**：`meta.status=400` の判定は HTTP 200＋本文 `meta.status` で返る前提。nvapi が HTTP 4xx を返すようになると 400 打ち切りが効かず無駄打ちになる（oldlog と同一構造）。
+
+### 32. 試作版の先取り疑似行が Dailylog に残った場合（Issue #58・2026-12）
+
+- **症状**: #58 の試作版（`1be1e29` 以前）は、末尾実日の次日付（例: 12/19 実行なら 12/20）で先取り行を `Dailylog` に登録し、集計後に削除していた。削除に失敗すると疑似行が残り、新方式（実日行は既存行を使い回す）では「確定済みの実データ」と誤認されて集計に取り込まれ続ける。当日・過去日に残った疑似行は値だけでは実データと区別できない。
+- **対策**: `Dailylog` は再集計可能なキャッシュなので、試作版を実行した環境では一度 `DB/Dailylog.db` を削除するか、残存する日付の行（`DELETE FROM Dailylog WHERE 集計日 >= <試作実行日の翌日>`）を削除してから新しい版を実行する。新方式では中間集計の開始時に「今日より未来の日付」の `Dailylog` 行を自動削除する防御を入れているが、当日・過去日分は自動判定できないため案内で対応する。
