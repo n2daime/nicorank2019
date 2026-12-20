@@ -19,16 +19,24 @@ namespace nicorankLib.Factory
 
         protected DateTime LastWeekDay;
 
+        /// <summary>中間リアルタイム集計（当日分の先取り）を行うか。画面のチェックボックスから渡される</summary>
+        protected bool UseRealtime;
+
         public void SetLastWeekDay(DateTime lastweekDay)
         {
             this.LastWeekDay = lastweekDay;
+        }
+
+        public void SetUseRealtime(bool useRealtime)
+        {
+            this.UseRealtime = useRealtime;
         }
 
         public override bool CreateAnalyzer()
         {
 
             // 前回の週間集計日～今日までを集計する
-            var inputBase = new TyukanAnalyze(LastWeekDay.Date);
+            var inputBase = new TyukanAnalyze(LastWeekDay.Date, null, UseRealtime);
             inputBase.setAnalyzeDay(DateTime.Today);
 
             //集計日を計算する

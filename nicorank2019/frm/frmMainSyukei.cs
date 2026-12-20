@@ -56,6 +56,8 @@ namespace nicorank2019.frm
             panelSP.Enabled = config.IsSP;
             // 仮集計チェックの状態を欄の有効・無効へ反映する（SP⇔他モードの切替でも見た目を揃える）
             UpdateSPKariControls();
+            // 中間リアルタイム集計は中間モードのときだけ有効にする（既定はOFF）
+            chkTyukanRealtime.Enabled = rbTyukan.Checked;
 
             SetEnableAnalyzeDay();
 
@@ -166,6 +168,7 @@ namespace nicorank2019.frm
             {
                 var factory = new ModeFactoryTyukan();
                 factory.SetLastWeekDay(dtPLastweekDay.Value.Date);
+                factory.SetUseRealtime(_useTyukanRealtime);
                 return factory;
             }
             else if (rbSP.Checked)
