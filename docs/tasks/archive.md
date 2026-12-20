@@ -1005,4 +1005,26 @@
 - **注意**: スナップショット取得は直列化のため時間がかかる。NAS本取得中は同一公開IPでタグ検索を同時実行しない。`ApiXML.db` 破損が再発した場合は別Issueで調査する
 - **残課題**: なし（`version.json` のNAS配置・公開確認済み）
 
+---
+
+## 2026-12-20 中間集計のリアルタイム集計（次日行先取り）と ON/OFF・メモリ合算（Issue #58）
+
+- **Issue／ブランチ**: #58 / `feature/t058-tyukan-nvapi-direct-daily` → `develop` に `--no-ff` でマージ（`693b9ce`）。マージ後に feature ブランチ削除
+- **背景**: 中間集計は oldlog の定期取得 JSON を待つため当日分の鮮度が上がらなかった。nvapi 直接取得（`NvApiDailyReader`）で末尾実日の次日（2:00→実行時点）を先取りできるようにした。試作確認とユーザー間の相談で、リアルタイム集計は常時必要な場面が少ないため画面のチェックボックス（`chkTyukanRealtime`）で ON/OFF し、既定は OFF（従来どおり実日分のみ）とした。また試作で、先取り疑似行を `Dailylog` の翌日日付に書くため当日行を毎回再取得する副作用（②）が見つかったため、先取り差分は `Dailylog` に書かず実日集計結果へメモリ合算する方式に変更し、当日行も既存行を使い回せるようにした。
+- **実施内容**:
+  - `NvApiDailyReader`: nvapi（`term=24h`）からジャンル/定番/トレンドタグを並列5・各最大20ページ取得。`cookie.txt` は exe 隣優先でカレント次点、あれば `user_session` で r18 まで取得、なければ cookie なしで r18 欠落を `StatusLog` に案内。cookie 状態（不在・読込失敗・内容不正・r18欠落）を別文で出し、検証は `AnalyzeRank` 冒頭の1回に集約。`HttpClient` は `AnalyzeRank` 中1つを共有し net48 の接続上限を並列度以上へ引き上げ。`meta.status=400` は即時打ち切り。1カテゴリでも失敗したら全体 false（トレンドタグ失敗のみ警告で続行）。
+  - `TyukanAnalyze`: `UseRealtime`（既定 false）が ON のときだけ `TryAnalyzePseudoDelta` で差分を取得し、`calcTyukanRank` の実日集計結果へ ID 単位でメモリ合算（既存 ID は4数値加算、先取りのみ ID は `PointCalcReset` 後に追加、実日側メタ情報を維持）。OFF は `NvApiDailyReader` を生成せず cookie 確認・API アクセスもしない。失敗時は「先取り分の取得に失敗したため、実日分のみで中間集計します」で実日のみ続行。疑似行の登録・削除（`isPseudo`・`DeleteDailylogRows`）を廃止し、`calcDailyRank` は過去日・当日を問わず既存行を使い回す。INSERT トランザクションの catch は `return false` を維持。未来日付の `Dailylog` 行は開始時に自動削除。
+  - UI: `frmMain.Designer.cs` の集計方法 `groupBox1` に `chkTyukanRealtime`（「中間リアルタイム集計を有効にする」）を追加。`SelectMode` で中間モード時のみ有効、`btnAnalyze_Click` で UI スレッドが `_useTyukanRealtime` に退避し `ModeFactoryTyukan.SetUseRealtime` → `TyukanAnalyze` へ渡す。`nicorank.xml` には保存せず起動ごとに OFF。ユーザーが Designer で配置した際に 96DPI 再スケールで全体が700行差分になったため、元の120DPIレイアウトへ戻してチェックボックスのみ最小差分で追加した。
+  - テスト: `UnitTestTyukanAnalyze` 7件（ON成功のメモリ合算と疑似行非作成・先取りのみID追加、ON失敗の実日のみ続行、OFFで先取り未実行、過去日/当日の既存行再利用、当日行なしの取得登録、未来日付行の自動削除）。`UnitTestNvApiDailyReader` 12件（変換・ページング・400・cookie ファイル検証など）。
+  - ドキュメント: `specs.md` / `design.md` / `knowledge`（nicorankLib・apps・pitfalls 項目31/32・testing）/ `tasks.md` を更新。
+- **設計判断**:
+  - oldlog の `daily/today` を毎時更新して重複をなくす案（①）は、毎時のAPI負荷（1回約823リクエストの24倍）・部分取得の完全性・原子的公開・更新時刻管理の設計が必要で、リアルタイム集計が既定 OFF で利用頻度が低いため今回は見送り、直接取得を残した（将来利用が増えたら再検討）。
+  - ②は別テーブル・番兵日付・フラグ列ではなくメモリ合算を採用。スキーマ変更・削除処理・日付衝突が不要で、`Dailylog` の利用者が `TyukanAnalyze` だけであるため実現しやすく、当日行の再利用（従来動作）をそのまま戻せる。
+- **検証**:
+  - `dotnet test UnitTest/UnitTest.csproj` 477件合格・0失敗（EXIT CODE=0）、`dotnet build nicorank2019/nicorank2019.csproj -c Release` SUCCESS（EXIT CODE=0）。
+  - reviewer レビュー: 初回は中1件（試作版の疑似行残存）・低2件。中は未来日付行の自動削除＋pitfalls 項目32の手動削除手順、低は `PointCalcReset` 追加と案内漏れの見送り（既存パイプライン共通挙動・0件差分は正常系のため）で対応。再レビューで必須指摘なし（任意低1件は手順案内でカバーし見送り）。
+  - ユーザー実行確認（2026-12-20）: 試作版の残存対策として DB最適化画面で `Dailylog.db` を全行削除（VACUUM）したうえで、新 UI の OFF 既定・ON（先取りあり）の両方を実行し、問題なしとの確認。
+- **注意**: 試作版（`1be1e29` 以前）を実行した環境は当日・過去日の疑似行が残り得る。`Dailylog` は再集計可能なキャッシュなので、新方式を初めて使う前に DB最適化で `Dailylog.db` を削除するか、pitfalls 項目32の DELETE を一度実行する。
+- **残課題**: GitHub へのプッシュはユーザー指示待ち。`develop → main` のリリースは別途指示時のみ。
+
 
