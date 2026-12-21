@@ -43,6 +43,12 @@ namespace nicorankLib.Analyze
         private readonly bool _suppressInputFailureLog;
 
         /// <summary>
+        /// 直近の失敗理由（Issue #59）。ErrLog だけでなく画面のエラーダイアログにも
+        /// 原因を表示できるよう、入力・前処理・後処理・例外の各失敗経路で保持する。
+        /// </summary>
+        public string LastFailureDetail { get; private set; }
+
+        /// <summary>
         /// 
         /// </summary>
         /// <param name="input"></param>
@@ -78,6 +84,7 @@ namespace nicorankLib.Analyze
         public bool AnalyzeRank(out List<Ranking> rankingList)
         {
             rankingList = new List<Ranking>();
+            LastFailureDetail = null;
             try
             {
                 //基本となるランキングデータを取得する
@@ -87,11 +94,12 @@ namespace nicorankLib.Analyze
                     // 案内してもファイルが作られない（Issue #59）。入力が保持する詳細があれば添える。
                     // ただし中間集計の日次入力・先取り入力は失敗を呼び出し側が判定して案内するため、
                     // 期待されるフォールバック（当日404・先取り失敗）でエラーログやエラー表示を出さないよう抑止する。
+                    string inputName = this.Input?.GetType().Name ?? "(null)";
+                    string detail = this.Input?.LastFailureDetail;
+                    string reason = string.IsNullOrEmpty(detail) ? "詳細不明" : detail;
+                    LastFailureDetail = reason;
                     if (!_suppressInputFailureLog)
                     {
-                        string inputName = this.Input?.GetType().Name ?? "(null)";
-                        string detail = this.Input?.LastFailureDetail;
-                        string reason = string.IsNullOrEmpty(detail) ? "詳細不明" : detail;
                         ErrLog.GetInstance().Write($"入力データの取得に失敗しました（{inputName}）: {reason}");
                         StatusLog.WriteLine($"\n集計中にエラーが発生しました。エラーログを確認してください。");
                     }
@@ -102,7 +110,8 @@ namespace nicorankLib.Analyze
                 {
                     if (!Option.AnalyzeRank(ref rankingList))
                     {
-                        ErrLog.GetInstance().Write($"集計の前処理に失敗しました（{Option?.GetType().Name ?? "(null)"}）");
+                        LastFailureDetail = $"集計の前処理に失敗しました（{Option?.GetType().Name ?? "(null)"}）";
+                        ErrLog.GetInstance().Write(LastFailureDetail);
                         StatusLog.WriteLine($"\n集計中にエラーが発生しました。エラーログを確認してください。");
                         return false;
                     }
@@ -111,7 +120,8 @@ namespace nicorankLib.Analyze
                 if (!this.calcRanking(rankingList))
                 {
                     // calcRanking 内の catch でも記録するが、失敗段階が分かるよう要約も残す
-                    ErrLog.GetInstance().Write("順位計算に失敗しました（RankingAnalyze::calcRanking）");
+                    LastFailureDetail = "順位計算に失敗しました（RankingAnalyze::calcRanking）";
+                    ErrLog.GetInstance().Write(LastFailureDetail);
                     StatusLog.WriteLine($"\n順位の計算に失敗しました。エラーログを確認してください。");
                     return false;
                 }
@@ -124,7 +134,8 @@ namespace nicorankLib.Analyze
                 {
                     if (!Option.AnalyzeRank(rankingList))
                     {
-                        ErrLog.GetInstance().Write($"集計後の付加処理に失敗しました（{Option?.GetType().Name ?? "(null)"}）");
+                        LastFailureDetail = $"集計後の付加処理に失敗しました（{Option?.GetType().Name ?? "(null)"}）";
+                        ErrLog.GetInstance().Write(LastFailureDetail);
                         StatusLog.WriteLine($"\n集計中にエラーが発生しました。エラーログを確認してください。");
                         return false;
                     }
@@ -133,6 +144,7 @@ namespace nicorankLib.Analyze
             catch (Exception ex)
             {
                 rankingList = new List<Ranking>();
+                LastFailureDetail = $"集計処理で例外が発生しました（{ex.Message}）";
                 var errLog = ErrLog.GetInstance();
                 errLog.Write("集計処理で例外が発生しました（RankingAnalyze::AnalyzeRank）");
                 errLog.Write(ex);

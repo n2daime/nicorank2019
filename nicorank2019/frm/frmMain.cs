@@ -71,6 +71,10 @@ namespace nicorank2019.frm
         private bool _weeklyBaseManual = false;
         private int _weeklyDateResolveVersion = 0;
 
+        // 直近の集計失敗理由（Issue #59）。集計スレッド内の値を await 復帰後に受け取り、
+        // 集計エラーダイアログで原因を表示する（「エラーログを確認してください」だけにしない）。
+        private string _lastAnalyzeFailureDetail = null;
+
         // アプリ埋め込みアイコンのマニフェスト名。csproj の EmbeddedResource の LogicalName と一致させること。
         private const string AppIconResourceName = "nicorank2019.icon.ico";
 
@@ -228,7 +232,14 @@ namespace nicorank2019.frm
                 if (!result)
                 {
                     // 失敗時は必ず ErrLog が書かれる（RankingAnalyze 側で保証。Issue #59）
-                    MessageBox.Show($"集計時にエラーが発生しました。コマンドプロンプトとnicorankerr.logを確認してください", "集計エラー", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    // 固定文だけでは原因が分からないため、入力・集計側が保持した詳細があれば併記する。
+                    string message = "集計時にエラーが発生しました。";
+                    if (!string.IsNullOrWhiteSpace(_lastAnalyzeFailureDetail))
+                    {
+                        message += "\n\n" + _lastAnalyzeFailureDetail;
+                    }
+                    message += "\n\n詳細はコマンドプロンプトとnicorankerr.logを確認してください。";
+                    MessageBox.Show(message, "集計エラー", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 
                 }
                 else

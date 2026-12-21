@@ -221,6 +221,8 @@ namespace UnitTest.nicorankLib.Analyze
             Assert.IsFalse(ok);
             Assert.IsNotNull(rankingList);
             Assert.AreEqual("file_name_list.json の取得に失敗しました（NotFound）", input.LastFailureDetail);
+            Assert.AreEqual(input.LastFailureDetail, analyzer.LastFailureDetail,
+                "画面のダイアログで原因を表示できるよう RankingAnalyze も失敗理由を保持する");
             Assert.IsTrue(ErrLog.GetInstance().IsWrite,
                 "入力失敗時に nicorankerr.log へ記録される（ログが作られない状態の回帰防止）");
         }
@@ -240,6 +242,8 @@ namespace UnitTest.nicorankLib.Analyze
             Assert.IsFalse(ok);
             Assert.IsNotNull(rankingList);
             Assert.AreEqual(0, rankingList.Count);
+            StringAssert.Contains(analyzer.LastFailureDetail, "集計処理で例外が発生しました",
+                "例外時も画面表示用の失敗理由を保持する");
         }
     }
 }

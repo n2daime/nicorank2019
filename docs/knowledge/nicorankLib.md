@@ -26,7 +26,7 @@ nicorankLib/
 
 | クラス | 責務 |
 |---|---|
-| `ModeFactoryBase` | 抽象基底。`AnalyzeRank()` は `RankingAnalyze.AnalyzeRank` を呼び結果を `RankingList` に格納。出力系は抽象メソッド（`CreateAnalyzer` / `CreateHistory` / `CreateOutputCSV` / `CreateNRMRank` 等）。`IDisposable`（保持する `RankingAnalyze` の破棄に委譲。`RankingList` は破棄しない。Issue #44） |
+| `ModeFactoryBase` | 抽象基底。`AnalyzeRank()` は `RankingAnalyze.AnalyzeRank` を呼び結果を `RankingList` に格納。`LastFailureDetail` で保持する `RankingAnalyze` の直近失敗理由を画面へ公開する（Issue #59）。出力系は抽象メソッド（`CreateAnalyzer` / `CreateHistory` / `CreateOutputCSV` / `CreateNRMRank` 等）。`IDisposable`（保持する `RankingAnalyze` の破棄に委譲。`RankingList` は破棄しない。Issue #44） |
 | `ModeFactoryWeekly` | 週間集計。メンテ日は `RankingHistory.CheckMaintananceDay` で中間集計に代替。BasicOption: HiddenMovieDelete → SabunReader → LastRankReader → GenreInfoReader。ExtOption: FavoriteTagReader → UserInfoReader → TyokiHantei |
 | `ModeFactoryTyukan` | 中間集計。TyokiHantei = null、履歴DB登録なし。`CreateNRMRank1000` は固定 1000 位。`SetUseRealtime` の値を `TyukanAnalyze` へ渡す（既定 false） |
 | `ModeFactroySP` | **ファイル名タイポは元コードのまま**。`ModeFactoryWeekly` 継承。4種の入力ファイルを `SetInputFile` で設定（analyzeDB / baseDB / movieList / 前回結果CSV）。`useKariSyukei`（省略時false）が真なら動画IDリストを使わず、`SPKariMovieListProvider` で基準日以降の週刊300位以内から候補IDを作る（0件・抽出失敗は中断。前回CSVは任意。Issue #54） |
@@ -47,7 +47,7 @@ AnalyzeRank():
 
 `calcRanking` の6種の順位（すべて並列）: 総合（PointTotal 降順）/ 再生 / コメント / マイリスト / いいね / カテゴリ（`!isDelete` のみ、Category グループごとに PointTotal 降順）。同点時は `RankingIdComparer`（種別→数字の数値認識、失敗時はOrdinalフォールバック）で決定的にする（Issue #34）。順位値は連番維持。
 
-- **失敗時は必ず `ErrLog` へ記録する（Issue #59）**: 入力・BasicOption・ExtOption の `AnalyzeRank` が false のとき、失敗段階と入力の `LastFailureDetail` を `ErrLog.Write` してから false を返す。従来は入力側が無言で false を返す経路があり、「エラーログを確認してください」と表示しても `nicorankerr.log` が作られなかった。catch も例外を記録した後に false を返す（旧実装は記録後に true を返し、例外時も成功扱いだった）。
+- **失敗時は必ず `ErrLog` へ記録する（Issue #59）**: 入力・BasicOption・ExtOption の `AnalyzeRank` が false のとき、失敗段階と入力の `LastFailureDetail` を `ErrLog.Write` してから false を返す。従来は入力側が無言で false を返す経路があり、「エラーログを確認してください」と表示しても `nicorankerr.log` が作られなかった。catch も例外を記録した後に false を返す（旧実装は記録後に true を返し、例外時も成功扱いだった）。失敗理由は `RankingAnalyze.LastFailureDetail` に保持し、`ModeFactoryBase` 経由で画面のエラーダイアログにも表示できるようにする（固定文だけでは原因が分からないため）
 - **入力失敗のログ抑止フラグ**: コンストラクタの `suppressInputFailureLog`（既定 false）が true のときは、入力取得失敗時の `ErrLog` と汎用エラー表示を出さない。`TyukanAnalyze` の日次入力（当日404を前日までで続行する正常系）と先取り入力（失敗時は実日のみで続行）が、呼び出し側の案内と二重にならないようにするためである。
 
 ## Analyze/Input
@@ -62,7 +62,7 @@ AnalyzeRank():
 | `JsonReaderDaily` / `Weekly` / `Monthly` / `Total` | 種別ごと。Weekly は月曜まで、Monthly は1日まで正規化する（時刻判定なし。Issue #59） |
 | `SPAnalyze` | SP 用。動画 ID リスト（改行区切り）を読み込み Ranking リスト化。仮集計では `IEnumerable<string>` を受け取る ctor でID列を直接 Ranking 化する（Issue #54） |
 | `TagRankAnalyze` | タグ検索用。snapshot v2 ライブ検索でID列を生成（件数→5万判定→100件×直列→重複除去・ID順）。`LiveCounters`（ID→4数値）も保持しv2最新値モードの材料にする。差分は後段の SabunReader / TotalReader が行う |
-| `TyukanAnalyze` | 中間集計。`Dailylog.db` を使用。対象日リスト（メンテ日除外）を日別に `JsonReaderDaily` で集計し Dailylog に INSERT → 期間合計で中間ランキング生成。当日行が無く当日のデイリー JSON が 404 なら当日だけを実効対象日から除いて前日までで続行し、`Dailylog` には書かない（Issue #59。前日以前の失敗・通信エラー等は失敗）。`UseRealtime`（画面の `chkTyukanRealtime`、既定 false）が ON のときだけ末尾実日の次日を `NvApiDailyReader` で先取りし、差分を Dailylog に書かず ID 単位でメモリ合算する（Issue #58）。先取り日は当日を除いた後の末尾実日+1。`Dailylog` の実日行は過去日・当日を問わず既存行を使い回す |
+| `TyukanAnalyze` | 中間集計。`Dailylog.db` を使用。対象日リスト（メンテ日除外）を日別に `JsonReaderDaily` で集計し Dailylog に INSERT → 期間合計で中間ランキング生成。当日行が無く当日のデイリー JSON が 404 なら当日だけを実効対象日から除いて前日までで続行し、`Dailylog` には書かない（Issue #59。前日以前の失敗・通信エラー等は失敗）。`UseRealtime`（画面の `chkTyukanRealtime`、既定 false）が ON のときだけ末尾実日の次日を `NvApiDailyReader` で先取りし、差分を Dailylog に書かず ID 単位でメモリ合算する（Issue #58）。先取り日は通常「当日を除いた後の末尾実日+1」で、実日0日ならスキップした当日を先取り日として直接取得を試し、成功すれば先取り分だけで成功する。実効0日の失敗詳細には未更新日の URL/状態・先週基準日・対象期間・対処方法を含め、画面のダイアログとログで原因を確認できるようにする。`Dailylog` の実日行は過去日・当日を問わず既存行を使い回す |
 | `NvApiDailyReader` | 末尾実日の次日を先取りする nvapi 直接取得（`term=24h`）。ジャンル/定番/トレンドタグを並列 5・各カテゴリ最大 20 ページ取得し、`JsonReaderBase` と等価に `Ranking` 化する。`cookie.txt` があれば `user_session` 付与、なければ cookie なし（r18 は欠け、`StatusLog` に出す）。1 カテゴリでも失敗したら全体 false（呼び出し側は先取りを諦めて実日分で集計）。`FetchJson` はテスト差し替え用の virtual |
 
 ## Analyze/Official

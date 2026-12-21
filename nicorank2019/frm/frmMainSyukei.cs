@@ -315,7 +315,11 @@ namespace nicorank2019.frm
         /// <returns></returns>
         private async Task<bool> AnalyzeAsync()
         {
+            _lastAnalyzeFailureDetail = null;
             bool returnVal = true;
+            // 失敗理由は集計スレッド内のローカルに退避し、await 復帰後に UI スレッドで使う。
+            // ダイアログで「エラーログを確認してください」だけを出さず、原因を表示するため（Issue #59）。
+            string failureDetail = null;
             await Task.Run(() =>
             {
                 // ベースラインDBの不足時は配布場所から自動取得する（Issue #36）。
@@ -329,6 +333,7 @@ namespace nicorank2019.frm
                 if (!baseline.EnsureBaseline())
                 {
                     returnVal = false;
+                    failureDetail = "ベースラインDBの取得・更新に失敗しました。";
                 }
                 else
                 {
@@ -338,6 +343,7 @@ namespace nicorank2019.frm
                         {
                             StatusLog.WriteLine("データベースがOpenできません");
                             returnVal = false;
+                            failureDetail = "データベースがOpenできません。";
                         }
                         else
                         {
@@ -351,10 +357,12 @@ namespace nicorank2019.frm
                             if (!migrationCoordinator.EnsureAllAtAnalyzeStart())
                             {
                                 returnVal = false;
+                                failureDetail = "DBの移行・更新に失敗しました。";
                             }
                             else if (!history.UpdateOfficialRankingDB())
                             {
                                 returnVal = false;
+                                failureDetail = "公式ランキングDBの更新に失敗しました。";
                             }
                             else
                             {
@@ -369,15 +377,22 @@ namespace nicorank2019.frm
                                 {
                                     StatusLog.WriteLine("集計モードを特定できません");
                                     returnVal = false;
+                                    failureDetail = "集計モードを特定できません。";
                                 }
                                 else if (!this.MainFactory.CreateAnalyzer())
                                 {
                                     StatusLog.WriteLine("集計の準備に失敗しました");
                                     returnVal = false;
+                                    failureDetail = "集計の準備に失敗しました。";
                                 }
                                 else if (!MainFactory.AnalyzeRank())
                                 {
                                     returnVal = false;
+                                    failureDetail = MainFactory.LastFailureDetail;
+                                    if (string.IsNullOrWhiteSpace(failureDetail))
+                                    {
+                                        failureDetail = "集計処理に失敗しました（詳細はログを確認してください）。";
+                                    }
                                 }
                                 else
                                 {
@@ -431,6 +446,7 @@ namespace nicorank2019.frm
                     }
                 }
             });
+            _lastAnalyzeFailureDetail = returnVal ? null : failureDetail;
             return returnVal;
         }
 

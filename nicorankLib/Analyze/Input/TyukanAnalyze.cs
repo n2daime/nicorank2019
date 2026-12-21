@@ -27,6 +27,12 @@ namespace nicorankLib.Analyze.Input
 
         protected ISQLiteCtrl _dbCtrlOverride;
 
+        /// <summary>
+        /// 当日404でスキップした日の取得詳細（URL・状態）。実効0日の失敗理由を組み立てるのに使う。
+        /// スキップできるのは当日だけなので、保持するのは直近1件で足りる。
+        /// </summary>
+        protected string LastSkippedNotPublishedDetail { get; private set; }
+
         /// <summary>デイリー集計1日分の結果区分。今日の未更新だけは通常の失敗と分ける</summary>
         protected enum DailyRankResult
         {
@@ -102,6 +108,7 @@ namespace nicorankLib.Analyze.Input
         {
             rakingList = null;
             LastFailureDetail = null;
+            LastSkippedNotPublishedDetail = null;
             if (targetDateList.Count < 1)
             {
                 LastFailureDetail = "集計期間にメンテナンス以外の有効な日がありません（0日間）";
@@ -117,6 +124,8 @@ namespace nicorankLib.Analyze.Input
             DeleteFutureDailylogRows();
 
             var effectiveDateList = new List<DateTime>();
+            DateTime? skippedNotPublishedDate = null;
+            string skippedNotPublishedDetail = null;
             foreach (var targetDate in targetDateList)
             {
                 StatusLog.WriteLine($"{targetDate.ToShortDateString()}のデイリーランキングを集計します...");
@@ -134,25 +143,42 @@ namespace nicorankLib.Analyze.Input
                 {
                     // 当日分が未更新（404）のときは、前日までの既存データで続行する。
                     // ここで止めると月曜未明など更新前に実行した場合に中間集計全体が失敗するため（Issue #59）。
-                    StatusLog.WriteLine(
-                        $"\n{targetDate.ToShortDateString()} のデイリーランキングはまだ更新されていないため、この日を除いて集計します"
-                        + $"（更新後の再実行で {targetDate:MM/dd} 分も取り込まれます）\n");
+                    skippedNotPublishedDate = targetDate.Date;
+                    skippedNotPublishedDetail = LastSkippedNotPublishedDetail;
+                    if (this.UseRealtime)
+                    {
+                        // 先取りONでは当日分を直接取得できるため、実日から除いたことを明示する。
+                        // 先取りも失敗した場合のみ、この日を除いた実日分だけで続行/失敗する。
+                        StatusLog.WriteLine(
+                            $"\n{targetDate.ToShortDateString()} のデイリーランキングはまだ更新されていないため、"
+                            + "実日としては除き、リアルタイム集計で先取りします"
+                            + "（先取りに失敗した場合はこの日を除いて集計します）\n");
+                    }
+                    else
+                    {
+                        StatusLog.WriteLine(
+                            $"\n{targetDate.ToShortDateString()} のデイリーランキングはまだ更新されていないため、この日を除いて集計します"
+                            + $"（更新後の再実行で {targetDate:MM/dd} 分も取り込まれます）\n");
+                    }
                     continue;
                 }
                 effectiveDateList.Add(targetDate);
                 StatusLog.WriteLine("");
             }
 
-            if (effectiveDateList.Count < 1)
+            if (effectiveDateList.Count < 1 && !this.UseRealtime)
             {
-                LastFailureDetail =
-                    $"集計対象のデイリーランキングがありません（未更新のため除外: {string.Join(", ", targetDateList.Select(d => d.ToString("yyyy/MM/dd")))}）";
+                LastFailureDetail = BuildNoValidDayFailureDetail(
+                    skippedNotPublishedDate, skippedNotPublishedDetail, realtimePrefetchFailed: false);
                 StatusLog.WriteLine("\n" + LastFailureDetail);
                 return false;
             }
 
             // ここ以降（先取り日・期間合計）は実際に集計できた日だけを使う。
             // 当日を未更新で除いた場合は末尾実日+1が先取り日になる（例: 実日12/20まで → 先取り12/21）。
+            // リアルタイム集計ONで実日が0日になった場合（対象日が未公開の当日のみ等）は、
+            // スキップした当日を先取り日にする。先取りは nvapi 直接取得だけを使うため、
+            // 実日が無くても差分結果だけを中間集計の結果にできる。
             // targetDateList フィールドは setAnalyzeDay の結果のまま残し、再呼び出し時の意味を変えないため
             // 実効リストはローカル変数のまま引数で渡す。
             // 先取り（リアルタイム集計がONのときだけ）: 末尾の実日（例: 12/19）の 2:00 時点以降
@@ -164,16 +190,40 @@ namespace nicorankLib.Analyze.Input
             List<Ranking> pseudoDeltaList = null;
             if (this.UseRealtime)
             {
-                DateTime pseudoDate = effectiveDateList.Last().AddDays(1).Date;
-                if (!TryAnalyzePseudoDelta(pseudoDate, out pseudoDeltaList))
+                DateTime? pseudoDate = null;
+                if (effectiveDateList.Count > 0)
+                {
+                    pseudoDate = effectiveDateList.Last().AddDays(1).Date;
+                }
+                else if (skippedNotPublishedDate.HasValue)
+                {
+                    pseudoDate = skippedNotPublishedDate.Value.Date;
+                }
+
+                bool prefetchFailed = false;
+                if (pseudoDate.HasValue && !TryAnalyzePseudoDelta(pseudoDate.Value, out pseudoDeltaList))
                 {
                     pseudoDeltaList = null;
-                    StatusLog.WriteLine(PseudoFetchFailedMessage);
+                    prefetchFailed = true;
+                    if (effectiveDateList.Count > 0)
+                    {
+                        StatusLog.WriteLine(PseudoFetchFailedMessage);
+                    }
+                }
+
+                if (effectiveDateList.Count < 1 && pseudoDeltaList == null)
+                {
+                    LastFailureDetail = BuildNoValidDayFailureDetail(
+                        skippedNotPublishedDate, skippedNotPublishedDetail, prefetchFailed);
+                    StatusLog.WriteLine("\n" + LastFailureDetail);
+                    return false;
                 }
             }
 
             StatusLog.WriteLine("\n中間ランキングを集計しています...");
-            if (!calcTyukanRank(effectiveDateList, out rakingList))
+            var effectiveRankingList = new List<Ranking>();
+            if (effectiveDateList.Count > 0
+                && !calcTyukanRank(effectiveDateList, out effectiveRankingList))
             {
                 StatusLog.WriteLine("\n中間ランキング集計に失敗しました");
                 return false;
@@ -181,10 +231,58 @@ namespace nicorankLib.Analyze.Input
 
             if (pseudoDeltaList != null)
             {
-                MergePseudoDelta(rakingList, pseudoDeltaList);
+                MergePseudoDelta(effectiveRankingList, pseudoDeltaList);
             }
 
+            rakingList = effectiveRankingList;
             return true;
+        }
+
+        /// <summary>
+        /// 実効対象日が0日になった失敗理由を組み立てる（画面のダイアログと nicorankerr.log 用）。
+        /// 「対象が0日」だけでは利用者が日付範囲や対処を判断できないため、先週基準日・対象期間・
+        /// 未更新日の取得詳細・対処手順を含める。リアルタイム OFF の場合は先取りできないことも明記する。
+        /// </summary>
+        private string BuildNoValidDayFailureDetail(
+            DateTime? skippedDate, string skippedDetail, bool realtimePrefetchFailed)
+        {
+            var lines = new List<string>();
+            string excluded = skippedDate.HasValue
+                ? skippedDate.Value.ToString("yyyy/MM/dd")
+                : string.Join(", ", targetDateList.Select(d => d.ToString("yyyy/MM/dd")));
+            lines.Add($"集計対象のデイリーランキングがありません（未更新のため除外: {excluded}）");
+
+            string period = targetDateList.Count > 0
+                ? $"{targetDateList.First():yyyy/MM/dd}〜{targetDateList.Last():yyyy/MM/dd}"
+                : "(対象日なし)";
+            lines.Add($"先週基準日: {TargetStartDay:yyyy/MM/dd} / 対象期間: {period}");
+
+            if (skippedDate.HasValue)
+            {
+                string detail = string.IsNullOrEmpty(skippedDetail)
+                    ? "未更新（404）"
+                    : $"未更新（404）: {skippedDetail}";
+                lines.Add($"{skippedDate.Value:yyyy/MM/dd} のデイリーランキングは{detail}");
+            }
+
+            if (realtimePrefetchFailed)
+            {
+                lines.Add("リアルタイム集計の先取り分取得にも失敗したため、集計できるデータがありません。");
+            }
+            else if (!this.UseRealtime)
+            {
+                lines.Add("リアルタイム集計はOFFのため、当日分を先取りできません。");
+            }
+
+            DateTime previousMonday = OldlogDateResolver.GetMondayBefore(TargetStartDay.Date);
+            lines.Add(
+                $"先週基準日を前の月曜（{previousMonday:yyyy/MM/dd}）に変更するか、"
+                + "日次ランキングの公開後に再実行してください。");
+            if (!this.UseRealtime)
+            {
+                lines.Add("リアルタイム集計をONにすると、当日分を先取りできる場合があります。");
+            }
+            return string.Join("\n", lines);
         }
 
         /// <summary>
@@ -476,6 +574,7 @@ namespace nicorankLib.Analyze.Input
                                     && jsonReader != null
                                     && jsonReader.LastFileListStatus == TxtDownloadStatus.NotFound)
                                 {
+                                    LastSkippedNotPublishedDetail = jsonReader.LastFailureDetail;
                                     return DailyRankResult.SkippedNotPublishedToday;
                                 }
 

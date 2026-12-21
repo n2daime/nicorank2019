@@ -145,7 +145,7 @@ namespace UnitTest.nicorankLib.Analyze.Input
 
             protected override string calcJsonTarget()
             {
-                return "https://example.invalid/daily/";
+                return JsonReaderBase.BuildJsonTargetURL("daily", this.AnalyzeDay);
             }
 
             protected override bool TryDownloadText(string url, out string text, out TxtDownloadStatus status)
@@ -157,6 +157,7 @@ namespace UnitTest.nicorankLib.Analyze.Input
 
             public override void setAnalyzeDay(DateTime analyzeDay)
             {
+                this.calcAnalyzeDay = analyzeDay;
             }
         }
 
@@ -647,13 +648,17 @@ VALUES (@ID, @集計日, @再生数, @コメント数, @マイリスト数, @い
         }
 
         [TestMethod]
-        public void AnalyzeRank_Today404_OnlyDay_FailsNoValidDays()
+        public void AnalyzeRank_Today404_OnlyDay_RealtimeOff_FailsWithDiagnosticDetail()
         {
+            // 対象日が未公開の当日のみ（例: 火曜0時台に先週基準日が前日月曜の既定のまま）のときは、
+            // 実効0日で失敗する。ダイアログとログで原因・対処が分かるよう、基準日・対象期間・
+            // 404 の URL/状態・対処方法を LastFailureDetail に含める（Issue #59）。
             CreateDailylogDb();
             CreateLogOfficialDb();
-            var today = new DateTime(2026, 12, 21);
+            var today = new DateTime(2026, 12, 22);
+            var baseDay = new DateTime(2026, 12, 21);
 
-            var analyzer = new TestTyukanAnalyze(new DateTime(2026, 12, 14))
+            var analyzer = new TestTyukanAnalyze(baseDay)
             {
                 CalendarToday = today,
                 DailyInput = new StubFileListReader(today, TxtDownloadStatus.NotFound),
@@ -664,7 +669,87 @@ VALUES (@ID, @集計日, @再生数, @コメント数, @マイリスト数, @い
 
             Assert.IsFalse(ok);
             StringAssert.Contains(analyzer.LastFailureDetail, "集計対象のデイリーランキングがありません");
-            StringAssert.Contains(analyzer.LastFailureDetail, "2026/12/21");
+            StringAssert.Contains(analyzer.LastFailureDetail, "2026/12/22");
+            StringAssert.Contains(analyzer.LastFailureDetail, "先週基準日: 2026/12/21");
+            StringAssert.Contains(analyzer.LastFailureDetail, "対象期間: 2026/12/22〜2026/12/22");
+            StringAssert.Contains(analyzer.LastFailureDetail, "daily/2026-12-22/file_name_list.json");
+            StringAssert.Contains(analyzer.LastFailureDetail, "NotFound");
+            StringAssert.Contains(analyzer.LastFailureDetail, "先週基準日を前の月曜（2026/12/14）に変更");
+            StringAssert.Contains(analyzer.LastFailureDetail, "リアルタイム集計はOFFのため");
+            Assert.IsTrue(_log.Lines.Any(l => l.Contains("先週基準日: 2026/12/21")),
+                "StatusLog にも同じ診断詳細を出す");
+        }
+
+        [TestMethod]
+        public void AnalyzeRank_Today404_OnlyDay_RealtimeOn_PrefetchesTodayAndSucceeds()
+        {
+            // リアルタイム集計 ON なら実日0日でも、スキップした当日を先取り日として
+            // nvapi から直接取得した差分だけで中間集計できる（Issue #59）。
+            CreateDailylogDb();
+            CreateLogOfficialDb();
+            var today = new DateTime(2026, 12, 22);
+            var baseDay = new DateTime(2026, 12, 21);
+            InsertLogOfficialRow("20261221", "sm1", 40, 0, 0, 0);
+
+            var pseudoInput = new FactoryInput(() => new List<Ranking>
+            {
+                MakeRanking("sm1", new DateTime(2026, 11, 1), 100, 10, 20, 30)
+            });
+            var analyzer = new TestTyukanAnalyze(baseDay, null, useRealtime: true)
+            {
+                CalendarToday = today,
+                DailyInput = new StubFileListReader(today, TxtDownloadStatus.NotFound),
+                PseudoInput = pseudoInput,
+            };
+            analyzer.SetTargetDates(today);
+
+            bool ok = analyzer.AnalyzeRank(out var rankings);
+
+            Assert.IsTrue(ok);
+            Assert.IsNull(analyzer.LastFailureDetail);
+            Assert.AreEqual(today, analyzer.LastPseudoDate, "実日0日ではスキップした当日を先取り日にする");
+            Assert.AreEqual(1, pseudoInput.CallCount);
+            var sm1 = rankings.Single(r => r.ID == "sm1");
+            Assert.AreEqual(60L, sm1.CountPlay, "先取り差分（100 - LogOfficial 40）が結果になる");
+            Assert.AreEqual(10L, sm1.CountComment);
+            Assert.AreEqual(20L, sm1.CountMyList);
+            Assert.AreEqual(30L, sm1.CountLike);
+            Assert.AreEqual(0L, CountDailylogRows("20261222"), "先取り分は Dailylog に書かない");
+            Assert.IsTrue(_log.Lines.Any(l => l.Contains("リアルタイム集計で先取りします")));
+            Assert.IsFalse(File.Exists(Path.Combine(_workDir, "nicorankerr.log")),
+                "先取り成功ならエラーログを作らない");
+        }
+
+        [TestMethod]
+        public void AnalyzeRank_Today404_OnlyDay_RealtimeOn_PrefetchFailure_FailsWithDetail()
+        {
+            // 実日0日で先取りも失敗した場合は集計できるデータが無いため失敗にする。
+            // 「実日分のみで中間集計します」は実日があるときの案内なので出さず、理由を保持する。
+            CreateDailylogDb();
+            CreateLogOfficialDb();
+            var today = new DateTime(2026, 12, 22);
+            var baseDay = new DateTime(2026, 12, 21);
+
+            var pseudoInput = new FactoryInput(() => new List<Ranking>(), result: false);
+            var analyzer = new TestTyukanAnalyze(baseDay, null, useRealtime: true)
+            {
+                CalendarToday = today,
+                DailyInput = new StubFileListReader(today, TxtDownloadStatus.NotFound),
+                PseudoInput = pseudoInput,
+            };
+            analyzer.SetTargetDates(today);
+
+            bool ok = analyzer.AnalyzeRank(out _);
+
+            Assert.IsFalse(ok);
+            Assert.AreEqual(1, pseudoInput.CallCount);
+            StringAssert.Contains(analyzer.LastFailureDetail, "集計対象のデイリーランキングがありません");
+            StringAssert.Contains(analyzer.LastFailureDetail, "先週基準日: 2026/12/21");
+            StringAssert.Contains(analyzer.LastFailureDetail, "daily/2026-12-22/file_name_list.json");
+            StringAssert.Contains(analyzer.LastFailureDetail, "先取り分取得にも失敗");
+            StringAssert.Contains(analyzer.LastFailureDetail, "先週基準日を前の月曜（2026/12/14）に変更");
+            Assert.IsFalse(_log.Lines.Any(l => l.Contains("実日分のみで中間集計します")),
+                "実日0日で実日分のみの案内は出さない");
         }
 
         [TestMethod]
