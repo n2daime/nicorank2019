@@ -261,7 +261,7 @@ namespace nicorankLib.Analyze.Input
             {
                 string detail = string.IsNullOrEmpty(skippedDetail)
                     ? "未更新（404）"
-                    : $"未更新（404）: {skippedDetail}";
+                    : $"未更新です（{skippedDetail}）";
                 lines.Add($"{skippedDate.Value:yyyy/MM/dd} のデイリーランキングは{detail}");
             }
 
