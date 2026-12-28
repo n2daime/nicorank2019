@@ -1,4 +1,5 @@
 ﻿using nicorank2019.frm;
+using nicorankLib.Analyze.Json;
 using nicorankLib.Analyze.model;
 using nicorankLib.Analyze.Official;
 using nicorankLib.Common;
@@ -36,8 +37,10 @@ namespace nicorank2019.frm
             {
                 this.dtPAnalyzeDay.Enabled = false;
                 this.dtPLastweekDay.Enabled = true;
-                this.dtPLastweekDay.Value = DateTime.Today;
-
+                // 中間集計の先週基準日はカレンダー上の今日より前の直近月曜。
+                // 当日分の更新有無で日付を変えずに済む（月曜未明でも前週の月曜になる。Issue #59）
+                SetAnalyzeDayPickerSilently(dtPLastweekDay, OldlogDateResolver.GetMondayBefore(DateTime.Today));
+                _weeklyBaseManual = false;
             }
             else if (rbSP.Checked)
             {
@@ -61,9 +64,119 @@ namespace nicorank2019.frm
 
             SetEnableAnalyzeDay();
 
+            // 週刊は選択時に実際の公開状況を確認し、未更新なら前週へフォールバックする（Issue #59）。
+            // UIスレッドをブロックしないよう非同期で行い、結果は await 復帰後に UI スレッドで反映する。
+            if (rbWeekly.Checked)
+            {
+                _ = RefreshWeeklyTargetAsync(forExecution: false);
+            }
+
             // モード切替で中間になった場合は画像DLを無効化する（Issue #56）。
             UpdateImageDownloadButtons();
 
+        }
+
+        /// <summary>
+        /// 週間ランキングの公開状況を確認し、集計日と先週基準日を更新する（Issue #59）。
+        /// 自動選択中はカレンダー上の今日以前の直近月曜、手動選択中は選択中の月曜を候補にし、
+        /// file_name_list.json が 404 なら1週前へフォールバックする。
+        /// </summary>
+        /// <param name="forExecution">集計ボタン押下時なら true。確認不能時にダイアログを出して中断する</param>
+        /// <returns>集計を続行してよければ true</returns>
+        private async Task<bool> RefreshWeeklyTargetAsync(bool forExecution)
+        {
+            if (!rbWeekly.Checked)
+            {
+                return true;
+            }
+
+            int version = ++_weeklyDateResolveVersion;
+            DateTime candidateDate = _weeklyTargetManual ? dtPAnalyzeDay.Value.Date : DateTime.Today;
+            if (forExecution)
+            {
+                StatusLog.WriteLine("週間ランキングの更新状況を確認しています...");
+            }
+
+            WeeklyTargetResolution resolution;
+            try
+            {
+                resolution = await Task.Run(() =>
+                    OldlogDateResolver.ResolveWeeklyTarget(
+                        candidateDate,
+                        d => new OldlogAvailabilityChecker().CheckWeekly(d)));
+            }
+            catch (Exception ex)
+            {
+                resolution = new WeeklyTargetResolution
+                {
+                    Success = false,
+                    ErrorDetail = $"更新確認で例外が発生しました（{ex.Message}）",
+                };
+            }
+
+            if (version != _weeklyDateResolveVersion)
+            {
+                // 新しい確認に置き換えられた。集計実行側は新しい方に任せて中断する
+                if (forExecution)
+                {
+                    StatusLog.WriteLine("週間ランキングの更新確認が別の確認に置き換えられたため、集計を中断しました。再実行してください。");
+                }
+                return !forExecution;
+            }
+            if (IsDisposed || Disposing)
+            {
+                return true;
+            }
+            if (!rbWeekly.Checked)
+            {
+                // 実行中にモードが変わっていたら、週間以外のモードで続行させない
+                return !forExecution;
+            }
+            if (!resolution.Success)
+            {
+                string message = "週間ランキングの更新状況を確認できませんでした: " + resolution.ErrorDetail;
+                StatusLog.WriteLine(message);
+                if (forExecution)
+                {
+                    ErrLog.GetInstance().Write(message);
+                    MessageBox.Show(
+                        message + "\n時間をおいて再実行してください。",
+                        "週間ランキング確認エラー",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning);
+                    return false;
+                }
+                // モード選択時の確認失敗ではモーダルを出さず、押下時に再確認する
+                return true;
+            }
+
+            if (resolution.FellBack)
+            {
+                // モード選択時も日付が前週へ変わる理由を残す（実行時は集計前の確認案内として出す）
+                StatusLog.WriteLine(resolution.Message);
+                if (_weeklyTargetManual)
+                {
+                    // 手動選択した月曜が未公開で前週へ書き換わった場合は、公開後の再実行で
+                    // 当月曜へ自動追従できるよう自動選択へ戻す。公開済みの過去週を選んだ場合は
+                    // FellBack にならないため手動選択のまま尊重される。
+                    _weeklyTargetManual = false;
+                }
+            }
+            ApplyWeeklyTarget(resolution.TargetDay);
+            return true;
+        }
+
+        /// <summary>
+        /// 解決した週間集計日に日付ピッカーを合わせる。
+        /// 先週基準日は手動指定が無ければ「対象月曜の前の月曜」に連動させ、手動指定時も対象日より前へ正規化する。
+        /// </summary>
+        private void ApplyWeeklyTarget(DateTime targetDay)
+        {
+            DateTime baseDay = _weeklyBaseManual
+                ? OldlogDateResolver.NormalizeMondayBefore(dtPLastweekDay.Value, targetDay)
+                : OldlogDateResolver.GetMondayBefore(targetDay);
+            SetAnalyzeDayPickerSilently(dtPAnalyzeDay, targetDay);
+            SetAnalyzeDayPickerSilently(dtPLastweekDay, baseDay);
         }
 
         /// <summary>
@@ -202,7 +315,11 @@ namespace nicorank2019.frm
         /// <returns></returns>
         private async Task<bool> AnalyzeAsync()
         {
+            _lastAnalyzeFailureDetail = null;
             bool returnVal = true;
+            // 失敗理由は集計スレッド内のローカルに退避し、await 復帰後に UI スレッドで使う。
+            // ダイアログで「エラーログを確認してください」だけを出さず、原因を表示するため（Issue #59）。
+            string failureDetail = null;
             await Task.Run(() =>
             {
                 // ベースラインDBの不足時は配布場所から自動取得する（Issue #36）。
@@ -216,6 +333,7 @@ namespace nicorank2019.frm
                 if (!baseline.EnsureBaseline())
                 {
                     returnVal = false;
+                    failureDetail = "ベースラインDBの取得・更新に失敗しました。";
                 }
                 else
                 {
@@ -225,6 +343,7 @@ namespace nicorank2019.frm
                         {
                             StatusLog.WriteLine("データベースがOpenできません");
                             returnVal = false;
+                            failureDetail = "データベースがOpenできません。";
                         }
                         else
                         {
@@ -238,10 +357,12 @@ namespace nicorank2019.frm
                             if (!migrationCoordinator.EnsureAllAtAnalyzeStart())
                             {
                                 returnVal = false;
+                                failureDetail = "DBの移行・更新に失敗しました。";
                             }
                             else if (!history.UpdateOfficialRankingDB())
                             {
                                 returnVal = false;
+                                failureDetail = "公式ランキングDBの更新に失敗しました。";
                             }
                             else
                             {
@@ -256,17 +377,28 @@ namespace nicorank2019.frm
                                 {
                                     StatusLog.WriteLine("集計モードを特定できません");
                                     returnVal = false;
+                                    failureDetail = "集計モードを特定できません。";
                                 }
                                 else if (!this.MainFactory.CreateAnalyzer())
                                 {
                                     StatusLog.WriteLine("集計の準備に失敗しました");
                                     returnVal = false;
+                                    failureDetail = "集計の準備に失敗しました。";
                                 }
                                 else if (!MainFactory.AnalyzeRank())
                                 {
                                     returnVal = false;
+                                    failureDetail = MainFactory.LastFailureDetail;
+                                    if (string.IsNullOrWhiteSpace(failureDetail))
+                                    {
+                                        failureDetail = "集計処理に失敗しました（詳細はログを確認してください）。";
+                                    }
                                 }
-                                StatusLog.WriteLine("集計成功");
+                                else
+                                {
+                                    // 失敗時は出力処理へ進まないため、成功ログも成功時だけ出す（Issue #59）
+                                    StatusLog.WriteLine("集計成功");
+                                }
                             }
                         }
                         history.Close();
@@ -314,6 +446,7 @@ namespace nicorank2019.frm
                     }
                 }
             });
+            _lastAnalyzeFailureDetail = returnVal ? null : failureDetail;
             return returnVal;
         }
 

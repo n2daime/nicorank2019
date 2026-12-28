@@ -1,5 +1,6 @@
 ﻿using nicorank2019.frm;
 using nicorankLib.Analyze.Input;
+using nicorankLib.Analyze.Json;
 using nicorankLib.Analyze.model;
 using nicorankLib.Analyze.Official;
 using nicorankLib.Common;
@@ -62,6 +63,17 @@ namespace nicorank2019.frm
         // 中間リアルタイム集計のON/OFF。集計スレッドからチェックボックスを読まないよう、
         // 実行ボタン押下時にUIスレッドで退避する（起動ごとにOFFから始まる）。
         private bool _useTyukanRealtime = false;
+
+        // 日付ピッカーのイベント再入防止と、週間集計の自動選択／手動選択の区別（Issue #59）。
+        // 自動選択では押下時にも公開状況を確認して最新月曜へ追従し、手動で選んだ過去週は尊重する。
+        private bool _suppressAnalyzeDayEvents = false;
+        private bool _weeklyTargetManual = false;
+        private bool _weeklyBaseManual = false;
+        private int _weeklyDateResolveVersion = 0;
+
+        // 直近の集計失敗理由（Issue #59）。集計スレッド内の値を await 復帰後に受け取り、
+        // 集計エラーダイアログで原因を表示する（「エラーログを確認してください」だけにしない）。
+        private string _lastAnalyzeFailureDetail = null;
 
         // アプリ埋め込みアイコンのマニフェスト名。csproj の EmbeddedResource の LogicalName と一致させること。
         private const string AppIconResourceName = "nicorank2019.icon.ico";
@@ -149,10 +161,18 @@ namespace nicorank2019.frm
             // チェック中も実行系ボタンを止め、連打による二重起動を防ぐ。
             if (rbWeekly.Checked)
             {
-                DateTime targetDay = dtPAnalyzeDay.Value.Date;
+                // 確認・抜けチェックの await 中も実行系とタブを止め、最適化・画像DL・モード切替との
+                // 並行実行を防ぐ。集計押下時にも公開状況を確認し直し、アプリを開いたまま月曜の
+                // 更新をまたいだ場合も当月曜へ切り替わるようにする（Issue #59）。
                 SetVacuumRunning(true);
+                tabPageOut.Enabled = false;
                 try
                 {
+                    if (!await RefreshWeeklyTargetAsync(forExecution: true))
+                    {
+                        return;
+                    }
+                    DateTime targetDay = dtPAnalyzeDay.Value.Date;
                     if (!await CheckWeeklyGapBeforeAnalyzeAsync(targetDay))
                     {
                         return;
@@ -161,6 +181,7 @@ namespace nicorank2019.frm
                 finally
                 {
                     SetVacuumRunning(false);
+                    tabPageOut.Enabled = !_vacuumRunning;
                 }
             }
             _tagExecuteContext = null;
@@ -210,7 +231,15 @@ namespace nicorank2019.frm
                 bool result = await AnalyzeAsync();
                 if (!result)
                 {
-                    MessageBox.Show($"集計時時にエラーが発生しました。コマンドプロンプトとnicorankerr.logを確認してください", "集計エラー", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    // 失敗時は必ず ErrLog が書かれる（RankingAnalyze 側で保証。Issue #59）
+                    // 固定文だけでは原因が分からないため、入力・集計側が保持した詳細があれば併記する。
+                    string message = "集計時にエラーが発生しました。";
+                    if (!string.IsNullOrWhiteSpace(_lastAnalyzeFailureDetail))
+                    {
+                        message += "\n\n" + _lastAnalyzeFailureDetail;
+                    }
+                    message += "\n\n詳細はコマンドプロンプトとnicorankerr.logを確認してください。";
+                    MessageBox.Show(message, "集計エラー", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 
                 }
                 else
@@ -453,13 +482,33 @@ namespace nicorank2019.frm
             SetVacuumRunning(true);
             lblGapCheckStatus.Text = "状態: 実行中...";
             lblGapCheckResult.Text = "結果: 実行中...";
+            // oldlog の更新有無を実際の JSON で確認し、公開済みの直近月曜を期待週の上限にする（Issue #59）。
+            // 未公開の当日月曜を期待週に含めると、月曜未明に誤って抜け警告になるため。
+            lblGapCheckStatus.Text = "状態: 更新確認中...";
             try
             {
+                WeeklyTargetResolution resolution = await System.Threading.Tasks.Task.Run(() =>
+                    OldlogDateResolver.ResolveWeeklyTarget(DateTime.Today, d => new OldlogAvailabilityChecker().CheckWeekly(d)));
+                if (!resolution.Success)
+                {
+                    lblGapCheckStatus.Text = "状態: 確認不能";
+                    lblGapCheckResult.Text = "結果: 更新確認エラー";
+                    string message = "週間ランキングの更新状況を確認できませんでした: " + resolution.ErrorDetail;
+                    StatusLog.WriteLine(message);
+                    ErrLog.GetInstance().Write(message);
+                    MessageBox.Show(message, "集計抜けチェック", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                if (resolution.FellBack)
+                {
+                    StatusLog.WriteLine(resolution.Message);
+                }
+
                 GapCheckResult result = await System.Threading.Tasks.Task.Run(() =>
                     WeeklyGapChecker.Check(
                         historyDbPath: DB.NiCORAN_HISTORY,
                         officialDbPath: DB.LOG_OFFICEIAL,
-                        today: DateTime.Today,
+                        today: resolution.TargetDay,
                         weeks: weeks));
                 ShowGapCheckResult(result);
             }
@@ -577,15 +626,17 @@ namespace nicorank2019.frm
         /// 集計対象日は抜けに数えない。なぜ数えないか：対象週の結果はこの実行で初めて
         /// LastResult に書かれるため、数えると毎回必ず警告になるからである。
         /// </summary>
-        /// <param name="targetDay">集計対象日（UIスレッドで読んだ dtPAnalyzeDay の値）</param>
+        /// <param name="targetDay">集計対象日（UIスレッドで読んだ dtPAnalyzeDay の値。公開確認済み）</param>
         /// <returns>集計を開始してよければ true、中止なら false</returns>
         private async Task<bool> CheckWeeklyGapBeforeAnalyzeAsync(DateTime targetDay)
         {
+            // 対象日は公開確認済みの直近月曜（未公開の当日月曜は既に前週へフォールバック済み）。
+            // 期待週の上限に対象日を渡し、未公開の当日週を誤検出しないようにする（Issue #59）。
             GapCheckResult result = await System.Threading.Tasks.Task.Run(() =>
                 WeeklyGapChecker.Check(
                     historyDbPath: DB.NiCORAN_HISTORY,
                     officialDbPath: DB.LOG_OFFICEIAL,
-                    today: DateTime.Today,
+                    today: targetDay,
                     weeks: WeeklyGapChecker.DefaultLookbackWeeks));
             if (result == null || !string.IsNullOrEmpty(result.ErrorMessage))
             {
@@ -1021,80 +1072,88 @@ namespace nicorank2019.frm
             }
         }
 
+        /// <summary>
+        /// 日付ピッカーをイベント発火なしで設定する（正規化による再入を防ぐ）。
+        /// </summary>
+        private void SetAnalyzeDayPickerSilently(DateTimePicker picker, DateTime value)
+        {
+            DateTime date = value.Date;
+            if (picker.Value.Date == date)
+            {
+                return;
+            }
+            _suppressAnalyzeDayEvents = true;
+            try
+            {
+                picker.Value = date;
+            }
+            finally
+            {
+                _suppressAnalyzeDayEvents = false;
+            }
+        }
+
+        /// <summary>
+        /// 集計日・先週基準日を日付のみで正規化する。
+        /// 公開状況（時刻）では判定せず、週刊の対象日は RefreshWeeklyTargetAsync が
+        /// file_name_list.json の 200/404 を見て決める（Issue #59）。
+        /// </summary>
         public void SetEnableAnalyzeDay()
         {
+            if (_suppressAnalyzeDayEvents)
             {
-                // 有効な集計日になるまでループ
-                var analyzeDay = dtPAnalyzeDay.Value;
-
-                //未来はNG
-                if (DateTime.Now <= analyzeDay)
-                {
-                    analyzeDay = DateTime.Now;
-                }
-                while (true)
-                {
-                    if (analyzeDay.DayOfWeek == DayOfWeek.Monday)
-                    {
-                        if (!nicorankLib.Analyze.Json.JsonReaderBase.CheckAnalyzeTime(analyzeDay))
-                        {
-                            //当日の0:30 前＝まだ集計されていない可能性がある
-                        }
-                        else
-                        {
-                            //集計日確定
-                            break;
-                        }
-                    }
-                    analyzeDay = analyzeDay.AddDays(-1);
-                }
-                dtPAnalyzeDay.Value = analyzeDay.Date;
-                //dtPLastweekDay.Value = analyzeDay.AddDays(-7).Date;
+                return;
             }
+
+            DateTime today = DateTime.Today;
+
+            // 集計日（週刊）: 未来を除外し、選択日以前の直近月曜へ正規化する
+            DateTime analyzeDay = dtPAnalyzeDay.Value.Date;
+            if (analyzeDay > today)
             {
-                // 有効な集計日になるまでループ
-                var lastweekDay = dtPLastweekDay.Value.Date;
-
-                DateTime analyzeDay;
-                if (rbWeekly.Checked)
-                {
-                    analyzeDay = dtPAnalyzeDay.Value.Date;
-                }
-                else if (rbTyukan.Checked)
-                {
-                    analyzeDay = DateTime.Now;
-
-                }
-                else
-                {
-                    return;
-                }
-
-                //未来はNG
-                if (analyzeDay <= lastweekDay)
-                {
-                    lastweekDay = analyzeDay.AddDays(-7).Date;
-                }
-                while (true)
-                {
-                    if (lastweekDay.DayOfWeek == DayOfWeek.Monday)
-                    {
-                        //集計日確定
-                        break;
-                    }
-                    lastweekDay = lastweekDay.AddDays(-1);
-                }
-                dtPLastweekDay.Value = lastweekDay;
+                analyzeDay = today;
             }
+            analyzeDay = OldlogDateResolver.GetLatestMondayOnOrBefore(analyzeDay);
+            SetAnalyzeDayPickerSilently(dtPAnalyzeDay, analyzeDay);
+
+            // 先週基準日: 月曜のみ有効で、対象日より厳密に前へ正規化する。
+            // 中間集計は「カレンダー上の今日」より前、週刊は選んだ集計日より前が基準になる。
+            DateTime compareDay;
+            if (rbWeekly.Checked)
+            {
+                compareDay = analyzeDay;
+            }
+            else if (rbTyukan.Checked)
+            {
+                compareDay = today;
+            }
+            else
+            {
+                return;
+            }
+            DateTime lastweekDay = _weeklyBaseManual
+                ? OldlogDateResolver.NormalizeMondayBefore(dtPLastweekDay.Value, compareDay)
+                : OldlogDateResolver.GetMondayBefore(compareDay);
+            SetAnalyzeDayPickerSilently(dtPLastweekDay, lastweekDay);
         }
 
         private void dtPAnalyzeDay_ValueChanged(object sender, EventArgs e)
         {
+            if (_suppressAnalyzeDayEvents)
+            {
+                return;
+            }
+            _weeklyTargetManual = true;
             SetEnableAnalyzeDay();
         }
 
         private void dtPLastweekDay_ValueChanged(object sender, EventArgs e)
         {
+            if (_suppressAnalyzeDayEvents)
+            {
+                return;
+            }
+            _weeklyBaseManual = true;
             SetEnableAnalyzeDay();
         }
 

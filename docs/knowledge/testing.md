@@ -9,7 +9,7 @@ dotnet test UnitTest/UnitTest.csproj
 
 - 環境: **.NET Framework 4.8 ターゲットだが .NET 10 SDK でビルド・実行**（Windows）
 - テストフレームワーク: MSTest 3.5.2 / モック: Moq 4.20.72
-- 全 **458 件**のテストが PASS（内訳はテスト実行で確認する。#31で15件・#38で17件・#40で20件・#39で16件・#44で10件・#43で2件・#36で13件・#45で35件・#47で25件・#51で6件・#53で15件・#55で7件・#56で59件・#57で13件を追加）
+- 全 **505 件**のテストが PASS（内訳はテスト実行で確認する。#31で15件・#38で17件・#40で20件・#39で16件・#44で10件・#43で2件・#36で13件・#45で35件・#47で25件・#51で6件・#53で15件・#55で7件・#56で59件・#57で13件・#58で19件・#59で26件を追加）
 
 ## 構成
 
@@ -28,9 +28,9 @@ UnitTest/
     ├── Common/     UnitTestConfig(8)
     ├── output/     UnitTestOutput(8) / UnitTestUserIconNamingConsistency(2)
     ├── SnapShot/   UnitTestSnapShotRequest(13) / UnitTestSnapShotAnalyze(6) / UnitTestTagConditionParser(14) / UnitTestTagSearchRequest(7) / UnitTestSnapShotVersionChecker(12) / UnitTestSnapShotVersionPoller(5)
-    ├── Analyze/     UnitTestRankingAnalyze(9) / UnitTestBasicOptionDispose(10)
+    ├── Analyze/     UnitTestRankingAnalyze(11) / UnitTestBasicOptionDispose(10)
     ├── Analyze/model/ UnitTestRanking(6) / UnitTestRankingDisplayTags(5) / UnitTestRankingDeletedMarker(2)
-    ├── Analyze/Input/ UnitTestTagRankAnalyze(11) / UnitTestJsonReaderMissingDate(5)
+    ├── Analyze/Input/ UnitTestTagRankAnalyze(11) / UnitTestJsonReaderMissingDate(5) / UnitTestTyukanAnalyze(15) / UnitTestOldlogAvailability(7) / UnitTestOldlogDateResolver(9)
     ├── Analyze/Official/ UnitTestRankingHistorySoHistory(15) / UnitTestRankingHistoryMissingDate(5)
     ├── Analyze/Option/Basic/ UnitTestTagRankTotalReader(4) / UnitTestTagRankLiveReader(7) / UnitTestSpMovieInfoFallback(4)
     ├── Analyze/Option/Ext/ UnitTestFavoriteTagReader(9)
@@ -61,7 +61,7 @@ UnitTest/
 | `UnitTestRankingDeletedMarker` | 2 | 空欄タイトルへの【集計後削除】付与・取得済み非変更（Issue #40） |
 | `UnitTestApiXmlCacheImporter` | 5 | 新規取込・本地が新しい場合の保持・運搬が新しい場合の置換・同取得日の保持・Status NULL行の取込（Issue #40） |
 | `UnitTestRanking` | 6 | PointTotal/HoseiAllPoint の補正計算（VOCACOLE2023実測、補正なし、sqrt、削除動画、ゼロ、境界値 0.25〜1.0） |
-| `UnitTestRankingAnalyze` | 9 | 同点時タイブレーク（Issue #34。ID数値認識のsm20/sm199・桁境界・sm/so種別・非数値フォールバックと群分離順序・null/同一・空文字・前ゼロ・総合数値順・入力順反転の決定性・副順位数値順） |
+| `UnitTestRankingAnalyze` | 11 | 同点時タイブレーク（Issue #34。ID数値認識のsm20/sm199・桁境界・sm/so種別・非数値フォールバックと群分離順序・null/同一・空文字・前ゼロ・総合数値順・入力順反転の決定性・副順位数値順）・入力失敗で false と理由保持＋ErrLog 記録＋画面表示用 `LastFailureDetail` 保持・例外時 catch で false（Issue #59） |
 | `UnitTestBasicOptionDispose` | 10 | 破棄経路の再発防止（Issue #44。空Dispose7件・全Option破棄と冪等・1件失敗でも継続・注入接続の非破棄・自前接続の解放2件・工場委譲と未生成時） |
 | `UnitTestTagConditionParser` | 14 | タグ条件式→jsonFilter（完全一致・部分一致・空白AND/OR優先・全角スペース・連続空白・`&`は文字・途中`*`は文字・空条件・空ORグループ。Issue #30、#55で空白ANDへ） |
 | `UnitTestTagSearchRequest` | 7 | CreateTagSearch の URL 生成（空q・targets省略・下限0省略・下限あり・種別long/short・不正種別・jsonFilter・中立期間・日付指定。Issue #30） |
@@ -88,7 +88,9 @@ UnitTest/
 | `UnitTestImageFileNaming` | 8 | 動画 `{RankTotal}.jpg`・ユーザー `{UserID}.jpg`・チャンネル `ch` 接頭辞・UserID空・null・既存 `ResultImagegetMovieIcon`/`UserIcon` の GetDownLoadName と同値・`queue_UserIcon.irv` の `UserInfo.Num` 範囲フィルタ（上位＋カテゴリ1位）（.irv 回帰。Issue #56） |
 | `UnitTestImageDownloader` | 29 | 404フォールバック・403/429即見送り・5xxの規定回数再試行・全候補404・スキップ/上書き・削除URL/空URL・ED枠クランプ・進捗累計・0.2秒間隔・高画質ogp・視聴ページ403時の`.L`継続・一時ファイル後始末・UserID重複排除・チャンネル別ファイル・中断（開始前/1件後）・失敗種別（403/5xx）・キー付きURLの403/429/5xxからのCDNフォールバック・UserInfo範囲フィルタ（Issue #56） |
 | `UnitTestNvApiDailyReader` | 12 | nvapi 直接取得の変換（累積値・サムネイル優先・カテゴリ/タグ・全ジャンル除外）・カテゴリ構築・ページング・400即打ち切り・カテゴリ失敗・cookie コンテナ・cookie ファイルの不在/不正/正常の案内（Issue #58） |
-| `UnitTestTyukanAnalyze` | 7 | 中間集計の先取り（ON成功のメモリ合算と疑似行非作成・ON失敗の実日のみ続行・OFFで先取り未実行・過去日/当日の既存行再利用・当日行なしの取得登録・未来日付行の自動削除。Issue #58） |
+| `UnitTestTyukanAnalyze` | 15 | 中間集計の先取り（ON成功のメモリ合算と疑似行非作成・ON失敗の実日のみ続行・OFFで先取り未実行・過去日/当日の既存行再利用・当日行なしの取得登録・未来日付行の自動削除。Issue #58）・当日404の前日フォールバックとリアルタイム先取り日・当日通信エラーはスキップせず失敗・過去日404の失敗理由・対象日組み立てのメンテ除外・当日のみ404のOFF失敗＋診断詳細（基準日・対象期間・404 URL/状態・対処）・ON実日0日の当日先取り成功/先取り失敗（Issue #59） |
+| `UnitTestOldlogAvailability` | 7 | `file_name_list.json` の更新判定（200 正常配列・200 `[]` マーカー・404 NotPublished・通信/429 Failed・壊れた JSON・空文字。Issue #59） |
+| `UnitTestOldlogDateResolver` | 9 | 日付フォールバック純粋関数（直近月曜・月曜前日・基準日正規化・候補月曜404で前週へ1段・前週も404で停止・Failedはフォールバックしない・フォールバック先Failed。Issue #59） |
 
 ## テストパターン
 

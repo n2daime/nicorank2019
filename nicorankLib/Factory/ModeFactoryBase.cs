@@ -27,6 +27,12 @@ namespace nicorankLib.Factory
 
         public List<Ranking> RankingList { get; protected set; }
 
+        /// <summary>
+        /// 直近の集計失敗理由（Issue #59）。画面のエラーダイアログでも原因を表示できるよう、
+        /// 保持する RankingAnalyze の LastFailureDetail をそのまま公開する。
+        /// </summary>
+        public string LastFailureDetail => this.RankingAnalyze?.LastFailureDetail;
+
         public DateTime TargetDay { get; protected set; }
         public DateTime BaseDay { get; protected set; }
 

@@ -26,33 +26,16 @@ namespace nicorankLib.Analyze.Json
         /// <returns></returns>
         protected override string calcJsonTarget()
         {
-
-            string baseURL = Config.GetInstance().URL_JSON_TARGET;
-            // https://example.com/path/to/old-ranking/{取得するランキングの種類}/{取得したい日付}
-            // 取得するランキングの種類 = "月刊"
-            // 取得したい日付、直近の1日（当日含む） 例: 2019年6月30日の場合、 2019-06-30
-
-            var targetURL = string.Format(baseURL, "monthly", this.AnalyzeDay.ToString("yyyy-MM-dd"));
-            return targetURL;
+            // 書式は OldlogAvailabilityChecker と共通（Issue #59）
+            return JsonReaderBase.BuildJsonTargetURL("monthly", this.AnalyzeDay);
         }
 
         public override void setAnalyzeDay(DateTime analyzeDay)
         {
-            // 1日を見つけるまでループ
-            while (true)
+            // 公開状況は時刻ではなく OldlogDateResolver（file_name_list.json の 200/404）で決める（Issue #59）。
+            // ここでは月間の基準日が1日であることだけを保つ。
+            while (analyzeDay.Day != 1)
             {
-                if (analyzeDay.Day == 1)
-                {
-                    if (!CheckAnalyzeTime(analyzeDay))
-                    {
-                        //当日の0:30 前＝まだ集計されていない可能性がある
-                    }
-                    else
-                    {
-                        //集計日確定
-                        break;
-                    }
-                }
                 analyzeDay = analyzeDay.AddDays(-1);
             }
             this.calcAnalyzeDay = analyzeDay;

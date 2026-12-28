@@ -710,7 +710,7 @@ namespace nicorankLib.Analyze.Official
                 }
 
                 // 日付跨ぎで「今日」が変わらないよう、処理開始時の日付を1回だけ取得する（Issue #53）
-                DateTime today = DateTime.Now.Date;
+                DateTime today = DateTime.Today;
                 bool isMaintenanceOK = false;
                 foreach (var targetDate in needDailyList)
                 {
@@ -920,7 +920,7 @@ OK: この後の取得不可日は全てメンテナンス日として登録し�
                         @"SELECT IFNULL(Max(集計日), 20190610) as '集計日' 
                           FROM RankingDate;";
 
-                    DateTime today = DateTime.Now.Date;
+                    DateTime today = DateTime.Today;
                     DateTime baseDateTime = today;
 
                     //実行結果の取得
@@ -936,14 +936,11 @@ OK: この後の取得不可日は全てメンテナンス日として登録し�
                             break;
                         }
 
-                        //集計が必要な開始日～最新のデイリーまでログを取得する
+                        //集計が必要な開始日～カレンダー上の最新日までログを対象にする（Issue #59）。
+                        // 以前は時刻（CheckAnalyzeTime）で打ち切っていたが、公開時刻は遅れるため、
+                        // 当日分が未公開なら UpdateOfficialRankingDB 側の404判定で次回へ先送りする。
                         while (baseDateTime <= today)
                         {
-                            if (!JsonReaderBase.CheckAnalyzeTime(DateTime.Now))
-                            {//当日の0:30前の場合は、まだ集計されていない可能性があるので、集計しない
-                                break;
-                            }
-
                             needDailyList.Add(baseDateTime);
                             baseDateTime = baseDateTime.AddDays(1);
                         }
