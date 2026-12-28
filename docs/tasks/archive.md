@@ -1050,4 +1050,32 @@
 - **注意**: 試作版（`1be1e29` 以前）を実行した環境では `Dailylog.db` を一度削除してから使う（pitfalls 項目32）
 - **残課題**: なし（`version.json` のNAS配置・公開確認済み）
 
+---
+
+## 2026-12-28 oldlog の更新有無による日付フォールバックとエラーログ保証（Issue #59）
+
+- **Issue**: https://github.com/n2daime/nicorank2019/issues/59
+- **ブランチ**: `feature/t059-oldlog-availability-fallback` → `develop` に `--no-ff` でマージ（`bfe0f95`）。マージ後に feature ブランチ削除。主なコミットは `5b1225b`（実装）・`cbfddeb`（reviewer指摘反映）・`e9b36c3`（実効0日の先取りと失敗詳細表示）・`21f38a2`（文言修正）。プッシュはユーザー指示待ち
+- **背景**: 2026-12-21(月) 00:25 の中間集計が、まだ oldlog に無い当日 12/21 のデイリー JSON を取得して 404 で失敗し、その失敗経路が `ErrLog.Write` を呼んでいなかったため「エラーログを確認してください」と表示されるのに `nicorankerr.log` が作られなかった。旧 `CheckAnalyzeTime` の1:00判定は更新時刻の遅れでずれており、2:00固定も遅延が進めば再発するため、実ファイルの取得結果で判定する方式に変えた。同じ時刻前提が週間の日付・公式DB更新・画面日付・週刊抜けチェックにも波及していた。
+- **実施内容**:
+  - 更新判定: `OldlogAvailabilityChecker` で `file_name_list.json` の HTTP 200（正常配列、`[]` のデータなしマーカー含む）=Available / 404=NotPublished / 通信エラー・429・壊れたJSON=Failed に分類。`OldlogDateResolver` の純粋関数で月曜正規化と週間1段フォールバックを実装。`CheckAnalyzeTime` を撤去し、`JsonReaderBase.BuildJsonTargetURL` と URL 組み立てを共通化。
+  - 中間集計: `TyukanAnalyze` で当日行が無く当日 JSON が404なら当日を実効対象日から除外し、`Dailylog` に当日行を書かず前日までで続行。リアルタイム ON の先取り日は通常「除いた後の末尾実日+1」、実日0日ならスキップした当日を先取り日として `NvApiDailyReader` 直接取得を試し、成功すれば先取り分だけで成功。先取りも失敗した場合は詳細付きで失敗。先取り保存は従来どおり Dailylog に書かずメモリ合算。
+  - 失敗理由: 0日失敗は未更新日の URL/状態、先週基準日、対象期間、対処方法（前の月曜へ変更／公開後再実行／ON案内）を含む詳細を組み立て、`StatusLog` と `nicorankerr.log` に記録。`RankingAnalyze.LastFailureDetail` を全失敗経路で保持し、`ModeFactoryBase` 経由で `frmMainSyukei.AnalyzeAsync` が UI スレッドへ渡して集計エラーダイアログに表示する（詳細なしは従来の固定文へフォールバック）。
+  - エラーログ保証: `RankingAnalyze` の入力・前処理・順位計算・後処理・catch の全 false 経路で `ErrLog.Write` してから false を返す（旧 catch は true を返していた）。中間の日次入力・先取り入力は `suppressInputFailureLog` で内部失敗のログ・エラー表示を抑止し、外側で判定・案内する。画面の「集計成功」ログは `AnalyzeRank` 成功時だけ出し、失敗ダイアログの誤字「集計時時」も修正。
+  - 週間画面・公式DB・抜けチェック: 週間はモード選択時と集計押下時に非同期で更新確認し、404 なら前週へ1段フォールバック。公開後に押下すれば当月曜へ復帰。手動選択の過去月曜は尊重し、未公開で前週へ書き換わった場合は自動選択へ戻す。集計押下時の確認・抜けチェック await 中は `SetVacuumRunning(true)` と `tabPageOut.Enabled=false` で実行系操作・タブ切替を止める。`RankingHistory.UpdateOfficialRankingDB` はカレンダー今日基準にし、当日404は defer。週刊抜けチェックは公開確認済みの対象月曜を `today` に渡す。SP・タグ検索・Snapshot・DB最適化の日付は変更しない。
+  - テスト: `UnitTestOldlogAvailability` 7件、`UnitTestOldlogDateResolver` 9件、`UnitTestTyukanAnalyze` 13件→15件（当日404スキップ・ON実日0日の先取り成功/失敗・診断詳細・通信エラー/過去日404失敗・対象日組み立て）、`UnitTestRankingAnalyze` は既存テストに `LastFailureDetail` 検証を追加。
+  - ドキュメント: `specs.md` / `design.md` / `knowledge`（nicorankLib・apps・testing・pitfalls 項目33）/ `tasks.md` を更新。
+- **設計判断**:
+  - 公開判定を時刻ではなく実際の HTTP 結果（200/404/Failed）にした。固定時刻は更新遅延で再発するため採用しない。
+  - フォールバックは1段だけ。二重404は oldlog 側異常として停止し、`200 []` のデータなしマーカー（長期メンテナンス）と区別する。通信エラー等の Failed は未公開と区別してフォールバックしない。
+  - 週間の確認不能はモード選択時はログのみ、集計押下時は ErrLog＋ダイアログで中断する。確認待ちの排他は `ExecuteAnalyzeAsync` と同じ `SetVacuumRunning` 系に揃えた。
+  - reviewer の範囲外観察（月曜に daily 200・weekly 404 のとき weekly が LogOfficial に恒久欠落し得る）は #53 時点からの部分データ許容の既存挙動で本変更の回帰ではないため、必要なら別 Issue とする。
+- **検証**:
+  - `dotnet test UnitTest/UnitTest.csproj` **505件 PASS**（EXIT CODE=0）、`dotnet build nicorank2019.sln -c Release` 成功（EXIT CODE=0）。
+  - reviewer レビュー: 初回は中1件（週間確認 await 中の排他不足）・低7件。中は `SetVacuumRunning(true)`＋`tabPageOut.Enabled=false` を確認前に置く形で修正、低はフォールバック時のログ・stale 中断案内・手動フラグ自動復帰・await後のモード変更ガード・`TyukanAnalyze` のフィールド再代入廃止・判定基準一致コメントを反映。再レビューで必須指摘なし、マージ可（12/28実機確認後）。
+  - 追加修正（実効0日とエラー表示）: ユーザーが 2026-12-22 に実効0日のリアルタイム ON/OFF を確認。ON は実日0日でもスキップした当日を先取りして成功、OFF は失敗詳細をダイアログとログに表示するよう修正。低指摘の文言重複（未更新/404/NotFound）を `21f38a2` で修正し、残りの低2件は到達稀・既存挙動と整合のため理由付き見送り。再レビューで指摘なし。
+  - ユーザー実行確認: 2026-12-28(月) 02:00 前後の月曜切り替わり実機確認を経てマージ指示を受領。
+- **注意**: なし
+- **残課題**: GitHub へのプッシュはユーザー指示待ち。`develop → main` のマージとリリース（タグ・version.json）は明示指示時のみ（`docs/knowledge/release.md`）。
+
 
