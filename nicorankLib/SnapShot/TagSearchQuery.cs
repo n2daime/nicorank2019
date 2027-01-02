@@ -32,5 +32,10 @@ namespace nicorankLib.SnapShot
         /// falseなら従来通りSnapshotDBから数値を読む。既定falseで既存動作を保つ。
         /// </summary>
         public bool UseLiveCounter { get; set; } = false;
+        /// <summary>
+        /// NG動画リストのファイルパス（1行1動画IDのテキスト/CSV・Issue #61）。
+        /// 空欄・空白のみならNG除外なし。指定された動画IDは検索結果から除外する。
+        /// </summary>
+        public string NgListPath { get; set; } = "";
     }
 }

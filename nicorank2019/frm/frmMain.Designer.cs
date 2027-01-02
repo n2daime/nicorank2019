@@ -56,6 +56,9 @@
             this.lblMylistMin = new System.Windows.Forms.Label();
             this.tbViewMin = new System.Windows.Forms.TextBox();
             this.lblViewMin = new System.Windows.Forms.Label();
+            this.lblNgList = new System.Windows.Forms.Label();
+            this.tbNgList = new System.Windows.Forms.TextBox();
+            this.btnNgList = new System.Windows.Forms.Button();
             this.grpTag = new System.Windows.Forms.GroupBox();
             this.lblTagSnapshotTime = new System.Windows.Forms.Label();
             this.lblTagWarn = new System.Windows.Forms.Label();
@@ -199,7 +202,7 @@
             // btnAnalyzeTag
             // 
             this.btnAnalyzeTag.Enabled = false;
-            this.btnAnalyzeTag.Location = new System.Drawing.Point(425, 800);
+            this.btnAnalyzeTag.Location = new System.Drawing.Point(425, 844);
             this.btnAnalyzeTag.Margin = new System.Windows.Forms.Padding(4);
             this.btnAnalyzeTag.Name = "btnAnalyzeTag";
             this.btnAnalyzeTag.Size = new System.Drawing.Size(185, 49);
@@ -220,7 +223,7 @@
             this.grpDb.Controls.Add(this.tbAnalyzeDB_Tag);
             this.grpDb.Controls.Add(this.btnBaseDB_Tag);
             this.grpDb.Controls.Add(this.tbBaseDB_Tag);
-            this.grpDb.Location = new System.Drawing.Point(11, 292);
+            this.grpDb.Location = new System.Drawing.Point(11, 336);
             this.grpDb.Margin = new System.Windows.Forms.Padding(4);
             this.grpDb.Name = "grpDb";
             this.grpDb.Padding = new System.Windows.Forms.Padding(4);
@@ -346,11 +349,14 @@
             this.grpFilter.Controls.Add(this.lblMylistMin);
             this.grpFilter.Controls.Add(this.tbViewMin);
             this.grpFilter.Controls.Add(this.lblViewMin);
+            this.grpFilter.Controls.Add(this.lblNgList);
+            this.grpFilter.Controls.Add(this.tbNgList);
+            this.grpFilter.Controls.Add(this.btnNgList);
             this.grpFilter.Location = new System.Drawing.Point(11, 168);
             this.grpFilter.Margin = new System.Windows.Forms.Padding(4);
             this.grpFilter.Name = "grpFilter";
             this.grpFilter.Padding = new System.Windows.Forms.Padding(4);
-            this.grpFilter.Size = new System.Drawing.Size(1075, 116);
+            this.grpFilter.Size = new System.Drawing.Size(1075, 160);
             this.grpFilter.TabIndex = 1;
             this.grpFilter.TabStop = false;
             this.grpFilter.Text = "2. 絞り込み（下限0=指定なし）";
@@ -505,6 +511,36 @@
             this.lblViewMin.Size = new System.Drawing.Size(82, 15);
             this.lblViewMin.TabIndex = 0;
             this.lblViewMin.Text = "再生下限値";
+            // 
+            // lblNgList
+            // 
+            this.lblNgList.AutoSize = true;
+            this.lblNgList.Location = new System.Drawing.Point(13, 114);
+            this.lblNgList.Margin = new System.Windows.Forms.Padding(4, 0, 4, 0);
+            this.lblNgList.Name = "lblNgList";
+            this.lblNgList.Size = new System.Drawing.Size(102, 15);
+            this.lblNgList.TabIndex = 14;
+            this.lblNgList.Text = "NG動画リスト";
+            // 
+            // tbNgList
+            // 
+            this.tbNgList.Location = new System.Drawing.Point(124, 111);
+            this.tbNgList.Margin = new System.Windows.Forms.Padding(4);
+            this.tbNgList.Name = "tbNgList";
+            this.tbNgList.Size = new System.Drawing.Size(767, 22);
+            this.tbNgList.TabIndex = 15;
+            this.tbNgList.TextChanged += new System.EventHandler(this.TagCondition_Changed);
+            // 
+            // btnNgList
+            // 
+            this.btnNgList.Location = new System.Drawing.Point(899, 108);
+            this.btnNgList.Margin = new System.Windows.Forms.Padding(4);
+            this.btnNgList.Name = "btnNgList";
+            this.btnNgList.Size = new System.Drawing.Size(100, 29);
+            this.btnNgList.TabIndex = 16;
+            this.btnNgList.Text = "参照";
+            this.btnNgList.UseVisualStyleBackColor = true;
+            this.btnNgList.Click += new System.EventHandler(this.btnNgList_Click);
             // 
             // grpTag
             // 
@@ -1798,6 +1834,9 @@
         private System.Windows.Forms.Label lblMylistMin;
         private System.Windows.Forms.TextBox tbViewMin;
         private System.Windows.Forms.Label lblViewMin;
+        private System.Windows.Forms.Label lblNgList;
+        private System.Windows.Forms.TextBox tbNgList;
+        private System.Windows.Forms.Button btnNgList;
         private System.Windows.Forms.GroupBox grpTag;
         private System.Windows.Forms.Label lblTagSnapshotTime;
         private System.Windows.Forms.Label lblTagWarn;

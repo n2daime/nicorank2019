@@ -252,6 +252,7 @@
     <Compile Include="Analyze\Input\Json\OldlogAvailabilityChecker.cs" />
     <Compile Include="Analyze\Input\Json\OldlogDateResolver.cs" />
     <Compile Include="Analyze\Input\SPAnalyze.cs" />
+    <Compile Include="Analyze\Input\NgMovieList.cs" />
     <Compile Include="Analyze\Input\TagRankAnalyze.cs" />
     <Compile Include="Analyze\model\DB.cs" />
     <Compile Include="Analyze\Option\Basic\BasicOptionBase.cs" />

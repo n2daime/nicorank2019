@@ -61,7 +61,8 @@ AnalyzeRank():
 | `JsonReaderWeekly` | 週刊用。`setAnalyzeDay` は月曜への正規化のみ（公開状況は `OldlogDateResolver` と oldlog の実ファイルで判定）。JSON取得後に oldlog 配布の `ApiXML.db` を `ApiXmlCacheImporter` で取り込む（失敗時は本地継続。Issue #40） |
 | `JsonReaderDaily` / `Weekly` / `Monthly` / `Total` | 種別ごと。Weekly は月曜まで、Monthly は1日まで正規化する（時刻判定なし。Issue #59） |
 | `SPAnalyze` | SP 用。動画 ID リスト（改行区切り）を読み込み Ranking リスト化。仮集計では `IEnumerable<string>` を受け取る ctor でID列を直接 Ranking 化する（Issue #54） |
-| `TagRankAnalyze` | タグ検索用。snapshot v2 ライブ検索でID列を生成（件数→5万判定→100件×直列→重複除去・ID順）。`LiveCounters`（ID→4数値）も保持しv2最新値モードの材料にする。差分は後段の SabunReader / TotalReader が行う |
+| `NgMovieList`（static） | タグ検索のNG動画リスト読み込み（Issue #61）。1行1動画IDのテキスト/CSVを前後空白除去・空行無視で正規化し、ID集合にして重複を除く（SPの動画IDリストと同じ正規化に集合化を加え、大文字小文字は区別する）。`TryLoad` は読み込み失敗時に理由を返し、`TagRankAnalyze` は検索前に失敗させて集計を中断する |
+| `TagRankAnalyze` | タグ検索用。snapshot v2 ライブ検索でID列を生成（件数→5万判定→100件×直列→重複除去・ID順）。`LiveCounters`（ID→4数値）も保持しv2最新値モードの材料にする。差分は後段の SabunReader / TotalReader が行う。`Query.NgListPath` 指定時は取得後にNG IDを `rankingList`・`LiveCounters` から除外し、読み込み件数・除外件数・集計対象件数を `StatusLog` に出す（Issue #61） |
 | `TyukanAnalyze` | 中間集計。`Dailylog.db` を使用。対象日リスト（メンテ日除外）を日別に `JsonReaderDaily` で集計し Dailylog に INSERT → 期間合計で中間ランキング生成。当日行が無く当日のデイリー JSON が 404 なら当日だけを実効対象日から除いて前日までで続行し、`Dailylog` には書かない（Issue #59。前日以前の失敗・通信エラー等は失敗）。`UseRealtime`（画面の `chkTyukanRealtime`、既定 false）が ON のときだけ末尾実日の次日を `NvApiDailyReader` で先取りし、差分を Dailylog に書かず ID 単位でメモリ合算する（Issue #58）。先取り日は通常「当日を除いた後の末尾実日+1」で、実日0日ならスキップした当日を先取り日として直接取得を試し、成功すれば先取り分だけで成功する。実効0日の失敗詳細には未更新日の URL/状態・先週基準日・対象期間・対処方法を含め、画面のダイアログとログで原因を確認できるようにする。`Dailylog` の実日行は過去日・当日を問わず既存行を使い回す |
 | `NvApiDailyReader` | 末尾実日の次日を先取りする nvapi 直接取得（`term=24h`）。ジャンル/定番/トレンドタグを並列 5・各カテゴリ最大 20 ページ取得し、`JsonReaderBase` と等価に `Ranking` 化する。`cookie.txt` があれば `user_session` 付与、なければ cookie なし（r18 は欠け、`StatusLog` に出す）。1 カテゴリでも失敗したら全体 false（呼び出し側は先取りを諦めて実日分で集計）。`FetchJson` はテスト差し替え用の virtual |
 
@@ -147,7 +148,7 @@ AnalyzeRank():
 - `SnapShotAnalyze` — snapshot API リクエスト構築・**直列ページング**（offset昇順・重複なし）。総件数 5 万超なら期間を狭めて再試行。`":null"` → `":0"` 置換。429はHTTP層（`InternetUtil`）と本文 `meta.status` の2層で検知し、有界リトライ後に失敗を `SnapController` へ伝播する（Issue #57）。直列化で長時間化するため100ページごとに進捗を `StatusLog` へ出す（1回の取得は5万件＝500ページ上限のため、5000ページでは一度も出力されない）。進捗の件数表示は `StatusLog` 経由（WinForm・コンソール・Linux CLIの3経路で受け手を統一するため。Issue #43）
 - `SnapShotRequest` — スナップショット検索API v2 の型付きリクエスト（Issue #19）。`q/targets/fields/filters/jsonFilter/_sort/_limit/_offset/_context` を保持し値のみ `EscapeDataString` で URL 生成。`_context` 既定 `WeeklyNicoranProgram`、`_limit/_offset` クランプ。`CreateTagSearch` はタグ検索用（jsonFilter＋数値・日付・種別を `filters[]` で指定。Issue #30）
 - `TagConditionParser` — タグ条件式（`A B|C*`）を jsonFilter に変換（Issue #30、条件式は #55 で空白ANDへ変更）。空白=AND（全角スペース・タブも区切り、全角は半角へ正規化）・`|`=OR・語尾の `*` だけ `tags` 部分一致・それ以外の位置の `*` はタグの文字。`&` はタグの文字。空条件・空ORグループはエラー
-- `TagSearchQuery` — タグ検索条件の受け渡し用 DTO（Issue #30）。`UseLiveCounter`（既定false。真ならv2最新値モード。Issue #35）
+- `TagSearchQuery` — タグ検索条件の受け渡し用 DTO（Issue #30）。`UseLiveCounter`（既定false。真ならv2最新値モード。Issue #35）。`NgListPath`（既定空文字。空ならNGなし。Issue #61）
 - `TagSnapshotTimestamp` — データ時点ラベルの純粋整形（Issue #39）。`Format`（JST日＋05:00固定）・`TryFormat`（確認不能時はfalse）・`DataHour`／`DataMinute` 定数を持つ。UIから分離して単体テストで縛る
 - `SnapShotDB` — `LogSnapshot{yyyyMMdd}.db` の作成・登録（5000件バッチコミット・INSERT OR IGNORE・パラメータ再利用）。`ISQLiteCtrl` 注入可。旧 JSON ファイル読込（`GetJsonData`）も保持
 - `SnapShotJson` — レスポンス POCO。`MetaJson` は `status` / `totalCount` / `id` に加え、429のログ・注記特定用の `errorCode` / `errorMessage` を保持する（リトライ判定は `meta.status` 非200。Issue #57）

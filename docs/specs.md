@@ -91,6 +91,8 @@
 - 基準日DBは任意。未指定なら差分なしで集計日DBの累積値をそのまま集計値にする（`Count = Total`）。指定ありならSP同様に差分計算する。基準なし時の `BaseDay` は `TargetDay` と同値にする
 - v2最新値モード（UIの「検索APIから直接集計する」ON・`TagSearchQuery.UseLiveCounter`）では集計日DBを使わない。ライブ検索で得た4数値を累積値として採用する（`Count = Total`）。基準日DBありならライブ値から基準値を引いて差分計算する（新着救済の基準-7日を含む考え方はSnapshotDB差分と同一）。集計日は実行日とし、基準なし時は `BaseDay = TargetDay = 実行日`、基準あり時は `TargetDay = 実行日・BaseDay = 基準日DBのDBVersion.集計日` とする。DBVersionを読まないためSnapshotDBの取得待ちが不要になる。低再生の古動画（SnapshotDBの1000再生足切りに該当）はSnapshotDB版に含まれず1件程度の出入りがあり得る（2026-09検証で1件確認）
 - v2最新値モードの件数確認時（`btnTagSearch_Click`／`btnAnalyzeTag_Click` 内の `CheckTagCountAsync`）はデータ時点ラベルを表示する（Issue #39）。文言は `MM/DD 05:00 時点のスナップショットで集計` とし、日付部は versionエンドポイントの `last_modified` をJST化した日付、時刻は `05:00` 固定とする。時刻を固定にするのは、`last_modified` の時刻がDB反映完了時刻であり仕様上のデータ時点（5:00）と異なるため、完了時刻を出すと誤解されるからである。`UseLiveCounter=OFF`（DB使用モード）では表示せず非表示のままとする。取得は件数確認のたびに `SnapShotVersionChecker` で行い（タブ滞在中の使い回しはしない）、`await Task.Run` でUIスレッドをブロックしない。確認不能時（取得失敗・パース失敗）は件数確認自体を失敗扱いにして集計に進めない（不明な時点のまま集計させないため）
+- NG動画リスト（`TagSearchQuery.NgListPath`・Issue #61）を指定すると、検索で取得した動画のうちリストに載っているIDを集計対象から除外する。リストは1行1動画IDのテキスト/CSVで、前後空白除去・空行無視・重複無視・大文字小文字区別（SPの動画IDリストと同じ正規化）。空欄ならNGなし。存在しないファイルは入力エラー、読み込み失敗は集計失敗とする（除外できないまま結果を出さないため）
+- NG除外は検索結果の取得後に `TagRankAnalyze` 内で行い、`LiveCounters` にも入れない。件数確認と5万件上限判定はAPIヒット件数（除外前）のまま。NGリスト指定時は読み込み件数と除外件数（集計対象件数）を `StatusLog` に出す
 - 出力はSPと同一（履歴登録・長期判定なしの7種。上書き）
 
 ### SP集計の仮集計（動画IDリスト省略・Issue #54）

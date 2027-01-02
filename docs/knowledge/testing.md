@@ -9,7 +9,7 @@ dotnet test UnitTest/UnitTest.csproj
 
 - 環境: **.NET Framework 4.8 ターゲットだが .NET 10 SDK でビルド・実行**（Windows）
 - テストフレームワーク: MSTest 3.5.2 / モック: Moq 4.20.72
-- 全 **505 件**のテストが PASS（内訳はテスト実行で確認する。#31で15件・#38で17件・#40で20件・#39で16件・#44で10件・#43で2件・#36で13件・#45で35件・#47で25件・#51で6件・#53で15件・#55で7件・#56で59件・#57で13件・#58で19件・#59で26件を追加）
+- 全 **514 件**のテストが PASS（内訳はテスト実行で確認する。#31で15件・#38で17件・#40で20件・#39で16件・#44で10件・#43で2件・#36で13件・#45で35件・#47で25件・#51で6件・#53で15件・#55で7件・#56で59件・#57で13件・#58で19件・#59で26件・#61で9件を追加）
 
 ## 構成
 
@@ -30,7 +30,7 @@ UnitTest/
     ├── SnapShot/   UnitTestSnapShotRequest(13) / UnitTestSnapShotAnalyze(6) / UnitTestTagConditionParser(14) / UnitTestTagSearchRequest(7) / UnitTestSnapShotVersionChecker(12) / UnitTestSnapShotVersionPoller(5)
     ├── Analyze/     UnitTestRankingAnalyze(11) / UnitTestBasicOptionDispose(10)
     ├── Analyze/model/ UnitTestRanking(6) / UnitTestRankingDisplayTags(5) / UnitTestRankingDeletedMarker(2)
-    ├── Analyze/Input/ UnitTestTagRankAnalyze(11) / UnitTestJsonReaderMissingDate(5) / UnitTestTyukanAnalyze(15) / UnitTestOldlogAvailability(7) / UnitTestOldlogDateResolver(9)
+    ├── Analyze/Input/ UnitTestTagRankAnalyze(15) / UnitTestNgMovieList(5) / UnitTestJsonReaderMissingDate(5) / UnitTestTyukanAnalyze(15) / UnitTestOldlogAvailability(7) / UnitTestOldlogDateResolver(9)
     ├── Analyze/Official/ UnitTestRankingHistorySoHistory(15) / UnitTestRankingHistoryMissingDate(5)
     ├── Analyze/Option/Basic/ UnitTestTagRankTotalReader(4) / UnitTestTagRankLiveReader(7) / UnitTestSpMovieInfoFallback(4)
     ├── Analyze/Option/Ext/ UnitTestFavoriteTagReader(9)
@@ -65,7 +65,8 @@ UnitTest/
 | `UnitTestBasicOptionDispose` | 10 | 破棄経路の再発防止（Issue #44。空Dispose7件・全Option破棄と冪等・1件失敗でも継続・注入接続の非破棄・自前接続の解放2件・工場委譲と未生成時） |
 | `UnitTestTagConditionParser` | 14 | タグ条件式→jsonFilter（完全一致・部分一致・空白AND/OR優先・全角スペース・連続空白・`&`は文字・途中`*`は文字・空条件・空ORグループ。Issue #30、#55で空白ANDへ） |
 | `UnitTestTagSearchRequest` | 7 | CreateTagSearch の URL 生成（空q・targets省略・下限0省略・下限あり・種別long/short・不正種別・jsonFilter・中立期間・日付指定。Issue #30） |
-| `UnitTestTagRankAnalyze` | 11 | 件数取得・ページ重複除去・ID順・上限超過・件数失敗・不正条件・ページ失敗・null条件（Issue #30）・LiveCounters保持（Issue #35）・直列offset順・本文429の有界再試行／恒久失敗（Issue #57） |
+| `UnitTestTagRankAnalyze` | 15 | 件数取得・ページ重複除去・ID順・上限超過・件数失敗・不正条件・ページ失敗・null条件（Issue #30）・LiveCounters保持（Issue #35）・直列offset順・本文429の有界再試行／恒久失敗（Issue #57）・NG動画リストによる除外（rankingList・LiveCountersから除外）・NGリスト読込失敗でAPIへ進まず失敗・NG未指定は従来どおり・NG IDの大文字小文字区別（Issue #61） |
+| `UnitTestNgMovieList` | 5 | NG動画リストのパース（Trim・空行無視・重複無視・大文字小文字区別）・空/nullで空集合・ファイル不在でfalseと理由・テキストファイル読み込み（Issue #61） |
 | `UnitTestTagRankTotalReader` | 4 | TotalReader の Open成否・AnalyzeTime・工場分岐（基準なし・あり）の失敗経路（Issue #30） |
 | `UnitTestTagRankLiveReader` | 7 | ApplyLiveTotalsの対応付け・欠落除外・LiveTotal/LiveSabunのOpen成否・BaseTime・工場のDB不要成功系（Issue #35） |
 | `UnitTestSnapShotRequest` | 13 | SnapShotRequest の URL 生成（1000フィルタ有無・`_context`・`%2B`・旧URL等価・日本語Q・クランプ・ゼロlimit・`_offset`上限・targets省略・jsonFilter・null回帰。Issue #19）・meta.status=429のerrorCode/errorMessage解析（Issue #57） |

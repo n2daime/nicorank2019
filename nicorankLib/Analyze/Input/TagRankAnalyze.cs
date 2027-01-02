@@ -57,6 +57,18 @@ namespace nicorankLib.Analyze.Input
                 StatusLog.WriteLine(error);
                 return false;
             }
+            // NG動画リストは検索前に読み込む。読み込めないまま検索を進めると、除外されない結果を
+            // 正常な集計結果として出力してしまうため、ここで失敗として集計を中断する（Issue #61）。
+            HashSet<string> ngIds = null;
+            if (!string.IsNullOrWhiteSpace(Query.NgListPath))
+            {
+                if (!NgMovieList.TryLoad(Query.NgListPath, out ngIds, out string ngError))
+                {
+                    StatusLog.WriteLine(ngError);
+                    return false;
+                }
+                StatusLog.WriteLine($"NG動画リスト: {ngIds.Count} 件を読み込みました");
+            }
             if (!GetTotalCount(jsonFilter, out long totalCount))
             {
                 return false;
@@ -74,12 +86,24 @@ namespace nicorankLib.Analyze.Input
             }
             // 後段のLive系Readerが累積値として使うため、IDと対になる4数値を保持する（従来はIDのみ利用で捨てていた）
             LiveCounters.Clear();
+            int ngExcludedCount = 0;
             foreach (var data in liveData)
             {
+                // NG動画は rankingList にも LiveCounters にも入れない（Live系Readerが集計値に使うため）。
+                // 件数上限の判定はAPIヒット件数（除外前）で行っているので、ここでは件数を取り直さない。
+                if (ngIds != null && ngIds.Contains(data.ID))
+                {
+                    ngExcludedCount++;
+                    continue;
+                }
                 LiveCounters[data.ID] = data;
                 var wRank = new Ranking();
                 wRank.ID = data.ID;
                 rakingList.Add(wRank);
+            }
+            if (ngIds != null)
+            {
+                StatusLog.WriteLine($"NG動画リストにより {ngExcludedCount} 件を除外しました（集計対象: {rakingList.Count} 件）");
             }
             return true;
         }
