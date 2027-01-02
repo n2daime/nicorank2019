@@ -1078,4 +1078,27 @@
 - **注意**: なし
 - **残課題**: GitHub へのプッシュはユーザー指示待ち。`develop → main` のマージとリリース（タグ・version.json）は明示指示時のみ（`docs/knowledge/release.md`）。
 
+---
+
+## 2027-01-02 タグ検索集計のNG動画リスト除外（Issue #61）
+
+- **Issue**: https://github.com/n2daime/nicorank2019/issues/61
+- **ブランチ**: `feature/t061-tagrank-ng-list-ui` → `develop` を `--no-ff` でマージ（`2933f73`）。マージ後 feature ブランチ削除。主なコミットは `45ccc1f`（実装・docs・レビュー指摘対応を含む）。プッシュはユーザー指示待ち。
+- **背景**: ニコニコ動画のタグはユーザーが自由に付けられるため、クリック数稼ぎの目的で明らかに無関係なタグを付ける動画が存在し、タグ検索集計のランキングに混ざる。無関係な動画のIDリスト（NG動画リスト）を受け取り、集計対象から除外できるようにした。進め方はユーザー相談済みで、まず「2. 絞り込み」（`grpFilter`）の3行目にNG動画リスト欄を置く案BでUIスパイクの見た目とVisual Studioデザイナーを確認し、その後に中身を実装した。
+- **主な変更**:
+  - UI: `grpFilter` 3行目に `lblNgList`／`tbNgList`／`btnNgList` を追加し、`grpFilter` 高さを116→160、`grpDb` を292→336、`btnAnalyzeTag` を800→844へ移動（+44px）。`btnNgList_Click` は `OpenFileDialogNicoran` で `*.txt;*.csv` を選ぶ。`tbNgList.TextChanged` は既存の `TagCondition_Changed` に配線。`TryBuildTagSearchQuery` は空欄を許容し、指定パスが存在しない場合は「NG動画リストのファイルが見つかりません」で件数確認・集計の両方を弾く
+  - コア: `NgMovieList` 新設（1行1動画IDのテキスト/CSVを前後空白除去・空行無視で正規化しID集合化。大文字小文字は区別）。`TagSearchQuery.NgListPath` 追加（既定空文字）。`TagRankAnalyze.AnalyzeRank` は検索前にNGリストを読み込み（失敗なら検索APIへ進まず false）、取得後に `rankingList` と `LiveCounters` の両方からNG IDを除外。読み込み件数・除外件数・集計対象件数を `StatusLog` に出す
+  - ドキュメント: `specs.md` / `design.md`（「タグ検索集計のNG動画リスト除外」節）/ `knowledge`（nicorankLib・apps・testing）/ `tasks.md` を更新
+- **設計判断**:
+  - API側で除外せず取得後フィルタにした。v2検索APIの `jsonFilter` にID除外がなく、除外対象は `rankingList` と `LiveCounters` の両方から外す必要がある（`LiveCounters` はv2最新値モードの集計値に使われるため、残すと除外動画の値だけが残る）。
+  - 件数確認と5万件上限判定はAPIヒット件数（除外前）のまま。上限は取得負荷の制限であり、NG除外後の件数は追加検索なしに確定しない。5万超判定は除外前に済ませるのでNG除外で上限を超えることはない。
+  - 読み込み失敗は検索前中断。NGを適用できないまま結果を出すと、除外されないランキングを正常結果として出力してしまうため。
+  - 大文字小文字は区別する（SPの動画IDリストと同じく入力をそのまま使う）。APIのcontentIdは小文字表記のため、大文字混在のNG IDは一致せず除外されない。この挙動は単体テストで固定した。
+- **検証**:
+  - `dotnet test UnitTest/UnitTest.csproj` **514件 PASS**（EXIT CODE=0）、`dotnet build nicorank2019.sln` 成功（EXIT CODE=0）。追加テストは `UnitTestNgMovieList` 5件、`UnitTestTagRankAnalyze` 4件（除外・読込失敗時API未呼出・大文字小文字区別・未指定）。
+  - reviewer レビュー: 高・中深刻度の指摘なし。低3点（`btnNgList_Click` のXMLコメントがスパイク時点のまま・knowledgeの正規化表現・未追跡zipはコミット対象外）と推奨1点（大文字小文字区別のテスト）を反映。見送りなし。再レビューは必須指摘なしのため実施せず。
+  - ユーザー実行確認: UIスパイクの見た目・Visual Studioデザイナーとも問題なしの確認後、中身実装を実施。マージ指示を受領（「まーじOK」）。
+- **学び**: Visual Studioデザイナーの最小差分（既存コントロールは座標・サイズのみ変更し、新規コントロールのプロパティブロックは既存の並びに合わせる）で、BOM・CRLFを維持したままデザイナーを壊さず追加できた。スパイク時のコメントをそのまま残すと実装後に矛盾するため、中身実装時にコメントも見直すこと。
+- **残課題**: GitHub へのプッシュはユーザー指示待ち。`develop → main` のマージとリリース（タグ・version.json）は明示指示時のみ（`docs/knowledge/release.md`）。
+
 
