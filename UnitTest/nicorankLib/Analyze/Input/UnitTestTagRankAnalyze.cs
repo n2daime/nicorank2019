@@ -5,6 +5,7 @@ using nicorankLib.SnapShot;
 using nicorankLib.Util;
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Text.RegularExpressions;
 
 namespace UnitTest.nicorankLib.Analyze.Input
@@ -228,6 +229,96 @@ namespace UnitTest.nicorankLib.Analyze.Input
             Assert.AreEqual(1, analyzer.LiveCounters["sm1"].CountComment);
             Assert.AreEqual(3, analyzer.LiveCounters["sm1"].CountMylist);
             Assert.AreEqual(4, analyzer.LiveCounters["sm1"].CountLike);
+        }
+
+        private static string WriteTempNgList(params string[] ids)
+        {
+            string path = Path.Combine(Path.GetTempPath(), "nicorank_t061_" + Guid.NewGuid().ToString("N") + ".txt");
+            File.WriteAllText(path, string.Join("\r\n", ids) + "\r\n");
+            return path;
+        }
+
+        [TestMethod]
+        public void AnalyzeRank_NgList_ExcludesMatchingIdsFromListAndLiveCounters()
+        {
+            string ngPath = WriteTempNgList("sm2");
+            try
+            {
+                var query = Query("A");
+                query.NgListPath = ngPath;
+                var analyzer = new StubTagRankAnalyze(query) { CountJson = CountJson(200) };
+                analyzer.Pages[0] = PageJson(200, "sm1", "sm2");
+                analyzer.Pages[100] = PageJson(200, "sm3");
+
+                bool ok = analyzer.AnalyzeRank(out List<Ranking> list);
+
+                Assert.IsTrue(ok);
+                Assert.AreEqual(2, list.Count);
+                Assert.AreEqual("sm1", list[0].ID);
+                Assert.AreEqual("sm3", list[1].ID);
+                // Live系Readerが集計値に使うLiveCountersにもNG動画を入れない
+                Assert.AreEqual(2, analyzer.LiveCounters.Count);
+                Assert.IsFalse(analyzer.LiveCounters.ContainsKey("sm2"));
+            }
+            finally
+            {
+                File.Delete(ngPath);
+            }
+        }
+
+        [TestMethod]
+        public void AnalyzeRank_NgListMissingFile_ReturnsFalseBeforeRequests()
+        {
+            string ngPath = Path.Combine(Path.GetTempPath(), "nicorank_t061_missing_" + Guid.NewGuid().ToString("N") + ".txt");
+            var query = Query("A");
+            query.NgListPath = ngPath;
+            var analyzer = new StubTagRankAnalyze(query) { CountJson = CountJson(200) };
+
+            bool ok = analyzer.AnalyzeRank(out List<Ranking> list);
+
+            Assert.IsFalse(ok);
+            Assert.AreEqual(0, list.Count);
+            // NGリストが読めない場合は検索APIへ進まない（除外できないまま集計しない）
+            Assert.AreEqual(0, analyzer.RequestedOffsets.Count);
+        }
+
+        [TestMethod]
+        public void AnalyzeRank_NgListIsCaseSensitive_DoesNotExcludeDifferentCase()
+        {
+            string ngPath = WriteTempNgList("SM2");
+            try
+            {
+                var query = Query("A");
+                query.NgListPath = ngPath;
+                var analyzer = new StubTagRankAnalyze(query) { CountJson = CountJson(200) };
+                analyzer.Pages[0] = PageJson(200, "sm1", "sm2");
+                analyzer.Pages[100] = PageJson(200, "sm3");
+
+                bool ok = analyzer.AnalyzeRank(out List<Ranking> list);
+
+                Assert.IsTrue(ok);
+                // APIのcontentIdは小文字表記。大文字混在のNG IDは一致せず除外されない（大文字小文字区別の仕様）
+                Assert.AreEqual(3, list.Count);
+                Assert.IsTrue(analyzer.LiveCounters.ContainsKey("sm2"));
+            }
+            finally
+            {
+                File.Delete(ngPath);
+            }
+        }
+
+        [TestMethod]
+        public void AnalyzeRank_EmptyNgListPath_DoesNotExclude()
+        {
+            var analyzer = new StubTagRankAnalyze(Query("A")) { CountJson = CountJson(200) };
+            analyzer.Pages[0] = PageJson(200, "sm1", "sm2");
+            analyzer.Pages[100] = PageJson(200, "sm3");
+
+            bool ok = analyzer.AnalyzeRank(out List<Ranking> list);
+
+            Assert.IsTrue(ok);
+            Assert.AreEqual(3, list.Count);
+            Assert.AreEqual(3, analyzer.LiveCounters.Count);
         }
     }
 }

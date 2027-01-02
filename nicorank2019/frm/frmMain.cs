@@ -318,6 +318,16 @@ namespace nicorank2019.frm
         }
 
         /// <summary>
+        /// NG動画リストのファイル選択（Issue #61）。
+        /// パスを入力欄へ設定するだけで、読み込みは NgMovieList、集計からの除外は TagRankAnalyze が行う。
+        /// 入力形式はSPの動画IDリストと同じく1行1動画IDのテキスト/CSV。
+        /// </summary>
+        private void btnNgList_Click(object sender, EventArgs e)
+        {
+            OpenFileDialogNicoran(this.tbNgList, "テキスト/CSV|*.txt;*.csv", "Open File");
+        }
+
+        /// <summary>
         /// メンテナンスタブの「DBの最適化を実行」ボタン(Issue #32)。
         /// チェックされたDBを1件ずつVACUUMする。数十分かかりうるため実処理は集計スレッド側で行い、
         /// UI更新はawait復帰後のUIスレッドで行う（集計スレッドからコントロールに触らない。pitfalls項目19）。
@@ -696,6 +706,14 @@ namespace nicorank2019.frm
             string contentType = null;
             if (cmbContentType.SelectedIndex == 1) { contentType = "long"; }
             else if (cmbContentType.SelectedIndex == 2) { contentType = "short"; }
+            // NG動画リストは任意。空欄ならNGなし。指定するならファイルが存在すること
+            // （件数確認でもここで弾き、集計開始後に初めて気づくのを避ける）
+            string ngListPath = tbNgList.Text.Trim();
+            if (!string.IsNullOrEmpty(ngListPath) && !File.Exists(ngListPath))
+            {
+                error = "NG動画リストのファイルが見つかりません";
+                return false;
+            }
             query = new TagSearchQuery()
             {
                 TagCondition = tagCondition,
@@ -707,7 +725,8 @@ namespace nicorank2019.frm
                 StartGte = dtStart.Value.Date,
                 StartLt = dtEnd.Value.Date,
                 ContentType = contentType,
-                UseLiveCounter = chkUseLiveCounter.Checked
+                UseLiveCounter = chkUseLiveCounter.Checked,
+                NgListPath = ngListPath
             };
             error = null;
             return true;
